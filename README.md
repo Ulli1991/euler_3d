@@ -1,0 +1,70 @@
+# euler_3d
+
+A pseudo-spectral solver for the 3D incompressible Euler equations in JAX: exactly
+energy-conserving, end-to-end differentiable, and sharded across GPUs with a pencil
+decomposition. Built to probe the finite-time blowup problem, first the wave-packet
+cascade behind the September 2026 Euler blowup constructions, then the adjoint search
+for extreme vorticity growth.
+
+## Solver (`euler3d.py`)
+
+- Rotational form `u_t = P[u x omega]`, Leray projection, 2/3-rule dealiasing.
+  Semi-discrete energy is conserved exactly; any drift is time-stepping error.
+- Low-storage 5-stage 4th-order Runge-Kutta (Carpenter-Kennedy 2N), classical RK4 for cross-checks.
+- Whole time loop compiled with `jit` + `fori_loop`; adaptive dt on device; host syncs once per chunk.
+- Diagnostics: energy, enstrophy, max vorticity, BKM integral, energy spectrum,
+  analyticity-strip width (resolution monitor), exact velocity gradient and pressure
+  Hessian at the origin, optional exact odd-symmetry projection.
+- Multi-GPU following LUNA (jax-hydro): 2D device mesh `("x", "y")`, `shard_map`
+  step body, `all_to_all` pencil transposes, `psum`/`pmax` reductions,
+  `jax.distributed` from SLURM, per-process local initial conditions.
+  Slab for P <= 16, block above (same heuristic as LUNA), explicit override via `EULER_MESH=4x8`.
+- 2D is the same code with shape `(N, N, 1)`.
+
+```
+python euler3d.py 128 4.0          # Taylor-Green, N=128, to t=4, one device
+python euler3d.py 512 4.0 8        # 8 shards
+EULER_X64=0 python euler3d.py ...  # float32
+```
+
+## Taylor-Green vortex tests (`test_euler3d.py`)
+
+The Taylor-Green vortex `u = (sin x cos y cos z, -cos x sin y cos z, 0)` is the
+validation case. The suite checks, against analytic values:
+
+| check | result |
+|---|---|
+| velocity gradient at the origin | `diag(1, -1, 0)` to 1e-16 |
+| pressure field vs `(cos 2x + cos 2y)(cos 2z + 2)/16` | 3e-16 |
+| pressure Hessian at the origin | `diag(-3/4, -3/4, -1/2)` to 1e-15 |
+| energy drift to t=2, both steppers | ~2e-11 |
+| temporal convergence order | 3.98, 3.99 |
+| 2D energy and enstrophy drift (two-mode flow) | ~1e-12 |
+| analyticity-strip fit on a field of known width | 0.1496 vs 0.15 |
+| odd projection keeps the origin a stagnation point | exact |
+
+```
+python test_euler3d.py
+XLA_FLAGS=--xla_force_host_platform_device_count=4 python test_sharded.py   # sharded == single device to roundoff
+XLA_FLAGS=--xla_force_host_platform_device_count=4 python test_grad.py      # adjoint == finite differences
+XLA_FLAGS=--xla_force_host_platform_device_count=4 python test_optimize.py  # constraints, tangency, gradient
+```
+
+Running Taylor-Green to t=4 at 64^3 loses resolution (strip width below two grid
+spacings) near t = 1.5, the known behaviour at that size.
+
+## Experiments
+
+- `check_packet.py`: the modulation ODEs of the OpenAI Euler paper (Sec. 2.1 / 4) and its
+  claims (4.9)-(4.22) checked numerically.
+- `packet_experiment.py`: a localized wave packet on an odd, localized parent flow, the
+  measured gradient increment at the origin against the ODE prediction driven by the
+  recorded parent gradient. `submit_packet.sh` is a SLURM template (LUNA launch pattern).
+- `optimize_growth.py`: adjoint search for the initial field maximising enstrophy growth
+  over a window at fixed energy, enstrophy, and spectral support, with a resolution-aware
+  driver. `visualize_optimum.py` renders a saved optimum at any evaluation resolution.
+
+## Requirements
+
+`jax` (with `jax[cuda12]` on GPU), `numpy`, `scipy`, `matplotlib` (figures only).
+Float64 by default.
