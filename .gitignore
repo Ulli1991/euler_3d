@@ -6,3 +6,5 @@ __pycache__/
 slurm_logs/
 opt_*.png
 optimum*.png
+core.*
+packet_experiment*.png

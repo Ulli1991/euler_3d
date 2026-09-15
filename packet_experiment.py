@@ -19,8 +19,13 @@ Parent:  u = curl[ chi(|x|/R) A ],  chi = exp(-(r/R)^4),  A = (M0 x) x x / 3  so
          B = a p q^T + a beta n q^T, frame (p, q, n) = (e_x, e_y, e_z) as in Sec. 4.1.
 Packet:  w = (alpha/K) chi1(|x|/l) q sin(K n . x), Leray-projected; grad w(0) = alpha q (x) n.
 
-Usage:  python packet_experiment.py [N] [h] [K] [ell] [T] [P]   (P = total device count; EULER_DECOMP=auto|slab|block, EULER_MESH=2x4 override)
-Outputs: packet_results.npz, packet_experiment.png, and a table on stdout.
+Usage:  python packet_experiment.py [N] [h] [K] [ell] [T] [P] [frozen]
+        (P = total device count; EULER_DECOMP=auto|slab|block, EULER_MESH=2x4 override;
+         "frozen": hold the parent stationary with the static force f = -P[u_par x omega_par]
+         (steady_force), so the packet rides on genuinely constant shear and the frozen-M ODE
+         is the exact prediction to test)
+Outputs: packet_results_N{N}_K{K}_ell{ell}[_frozen].npz, packet_experiment_N{N}_K{K}_ell{ell}[_frozen].png,
+         and a table on stdout.
 """
 import sys
 import time
@@ -31,7 +36,7 @@ from scipy.integrate import solve_ivp
 
 from euler3d import (setup, make_advance, make_diagnostics, make_origin_diagnostics, to_hat,
                      analyticity_strip, init_distributed, local_slices, spmd, state_spec, curl_hat, project,
-                     enforce_odd, REAL)
+                     enforce_odd, steady_force, REAL)
 
 # ---------------------------------------------------------------- parameters
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 128
@@ -40,6 +45,7 @@ K = int(sys.argv[3]) if len(sys.argv) > 3 else 16
 ell = float(sys.argv[4]) if len(sys.argv) > 4 else 0.6
 T = float(sys.argv[5]) if len(sys.argv) > 5 else 1.2
 P = int(sys.argv[6]) if len(sys.argv) > 6 else 1
+FROZEN = len(sys.argv) > 7 and sys.argv[7].lower() in ("frozen", "1", "true")
 a, beta, R = 1.0, 0.05, 1.2
 alphas = (0.05, 0.10)
 L = 2 * np.pi
@@ -114,16 +120,16 @@ def packet_ode(times, Mseries, m0, v0):
 
 
 # ---------------------------------------------------------------- runs
-def run_case(g, mesh, u_hat, dt, nsteps, label, chunk=25):
+def run_case(g, mesh, u_hat, dt, nsteps, label, chunk=25, f_hat=None):
     assert nsteps % chunk == 0
     diag = make_diagnostics(g, mesh)
-    adv = make_advance(g, chunk, mesh=mesh, dt_fixed=dt, odd=True, record_origin=True)
+    adv = make_advance(g, chunk, mesh=mesh, dt_fixed=dt, odd=True, record_origin=True, forced=f_hat is not None)
     t, bkm, wp, dp = 0.0, 0.0, 0.0, 0.0
     times, grads = [], []
     wall = time.time()
     done = 0
     while done < nsteps:
-        u_hat, t, _, bkm, wp, dp, rt, rg = adv(u_hat, t, 1e9, bkm, wp, dp)
+        u_hat, t, _, bkm, wp, dp, rt, rg = adv(u_hat, t, 1e9, bkm, wp, dp, f_hat)
         times.append(np.asarray(rt)); grads.append(np.asarray(rg))
         done += chunk
         t = float(t)
@@ -145,9 +151,11 @@ def main():
         import builtins
         globals()["print"] = lambda *a, **k: None
     print(f"N={N} h={h} K={K} ell={ell} T={T} P={P} mesh={g.mesh_shape}  kcut={g.kcut:.1f}  K*ell={K * ell:.1f}  "
-          f"eps=sqrt(a/h)={np.sqrt(a / h):.3f}  tau(T)={a * T / np.sqrt(a / h):.2f}  x(T)={np.sqrt(beta) * a * T / np.sqrt(a / h):.2f}")
+          f"eps=sqrt(a/h)={np.sqrt(a / h):.3f}  tau(T)={a * T / np.sqrt(a / h):.2f}  x(T)={np.sqrt(beta) * a * T / np.sqrt(a / h):.2f}"
+          + ("  parent FROZEN by steady_force" if FROZEN else ""))
 
     u_par = parent_state(g, mesh)
+    f_par = steady_force(u_par, g, mesh) if FROZEN else None
     umax = float(make_diagnostics(g, mesh)(u_par)["umax"])
     chunk = 25
     dt = 0.4 * g.dx / umax
@@ -155,13 +163,15 @@ def main():
     dt = T / nsteps
     print(f"parent |u|max={umax:.3f}  dt={dt:.5f}  steps={nsteps}")
 
-    t0, M_t, delta0 = run_case(g, mesh, u_par, dt, nsteps, "R0 parent")
+    t0, M_t, delta0 = run_case(g, mesh, u_par, dt, nsteps, "R0 parent", f_hat=f_par)
     print("grad u(0) at t=0 measured:\n", np.array2string(M_t[0], precision=4), "\nprescribed M0:\n", M0)
+    if FROZEN:
+        print(f"frozen parent check: max_t |M(t) - M(0)| = {np.max(np.abs(M_t - M_t[0])):.2e} (should be roundoff)")
 
     results = {}
     for i, alpha in enumerate(alphas, 1):
         u = u_par + packet_state(g, mesh, alpha)
-        ti, Gi, deltai = run_case(g, mesh, u, dt, nsteps, f"R{i} alpha={alpha}")
+        ti, Gi, deltai = run_case(g, mesh, u, dt, nsteps, f"R{i} alpha={alpha}", f_hat=f_par)
         results[alpha] = (ti, Gi, deltai)
 
     # predictions
@@ -213,7 +223,8 @@ def main():
 
     if jax.process_index() != 0:
         return
-    np.savez("packet_results.npz", t=t0, M=M_t, alphas=np.array(alphas),
+    tag = f"_N{N}_K{K}_ell{ell:g}" + ("_frozen" if FROZEN else "")
+    np.savez(f"packet_results{tag}.npz", t=t0, M=M_t, alphas=np.array(alphas),
              G=np.stack([results[al][1] for al in alphas]), m_rec=m_rec, v_rec=v_rec, m_frz=m_frz, v_frz=v_frz,
              M0=M0, params=np.array([N, h, K, ell, T, a, beta, R]))
 
@@ -240,8 +251,8 @@ def main():
             for jj in range(3):
                 ax[2].plot(t0, M_t[:, i, jj], label=f"M{'xyz'[i]}{'xyz'[jj]}")
         ax[2].set_xlabel("t"); ax[2].set_title("parent gradient at the origin"); ax[2].legend(fontsize=7, ncol=3)
-        fig.tight_layout(); fig.savefig("packet_experiment.png", dpi=130)
-        print("wrote packet_experiment.png")
+        fig.tight_layout(); fig.savefig(f"packet_experiment{tag}.png", dpi=130)
+        print(f"wrote packet_experiment{tag}.png")
     except ImportError:
         print("matplotlib not available, skipped the figure")
 

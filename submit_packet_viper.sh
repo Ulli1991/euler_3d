@@ -35,7 +35,8 @@ echo "Coordinator: $JAX_COORDINATOR_ADDRESS"
 P=$((SLURM_NNODES * SLURM_NTASKS_PER_NODE))     # shards = total GPUs. Mesh: EULER_DECOMP=auto (slab <=16, block above) or EULER_MESH=2x4
 # Override physics parameters at submit time: sbatch --export=ALL,PKT_K=16 submit_packet_viper.sh
 # (viper sets SBATCH_EXPORT=NONE, so plain "PKT_K=16 sbatch ..." does NOT reach the job)
-srun python -u packet_experiment.py ${PKT_N:-512} ${PKT_H:-4} ${PKT_K:-64} ${PKT_ELL:-0.6} ${PKT_T:-1.2} $P
+# PKT_FROZEN=1 holds the parent stationary (Phase 2 frozen-parent protocol)
+srun python -u packet_experiment.py ${PKT_N:-512} ${PKT_H:-4} ${PKT_K:-64} ${PKT_ELL:-0.6} ${PKT_T:-1.2} $P ${PKT_FROZEN:+frozen}
 
 # Plain solver run (Taylor-Green) instead:
 # srun python -u euler3d.py 512 4.0 $P

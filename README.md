@@ -20,6 +20,9 @@ for extreme vorticity growth.
   `jax.distributed` from SLURM, per-process local initial conditions.
   Slab for P <= 16, block above (same heuristic as LUNA), explicit override via `EULER_MESH=4x8`.
 - 2D is the same code with shape `(N, N, 1)`.
+- Optional static forcing `u_t = P[u x omega] + f` (`make_advance(forced=True)`, force built by
+  `make_force` from a host field or by `steady_force`, the force that makes a given state an
+  exact steady solution; `make_power_input` gives `dE/dt = <u, f>`). The adjoint runs through it.
 
 ```
 python euler3d.py 128 4.0          # Taylor-Green, N=128, to t=4, one device
@@ -42,6 +45,8 @@ validation case. The suite checks, against analytic values:
 | 2D energy and enstrophy drift (two-mode flow) | ~1e-12 |
 | analyticity-strip fit on a field of known width | 0.1496 vs 0.15 |
 | odd projection keeps the origin a stagnation point | exact |
+| `steady_force` freezes a state for 30 steps | roundoff |
+| forced energy budget `dE/dt = <u, f>` | 1e-5 (trapezoid over one step) |
 
 ```
 python test_euler3d.py

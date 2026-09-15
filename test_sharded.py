@@ -18,7 +18,8 @@ import jax
 import jax.numpy as jnp
 from jax.sharding import NamedSharding
 from euler3d import (Grid, make_mesh, make_advance, make_diagnostics, make_origin_diagnostics, make_to_state,
-                     taylor_green, two_mode_2d, grid_points, phys_spec, state_spec, spmd, ifft, decompose)
+                     taylor_green, two_mode_2d, grid_points, phys_spec, state_spec, spmd, ifft, decompose,
+                     steady_force)
 
 ndev = len(jax.devices())
 print(f"devices: {ndev} ({jax.default_backend()})")
@@ -81,6 +82,13 @@ for shape, ic, meshes in cases:
         r1 = make_advance(g1, 5, dt_fixed=0.01, odd=True, record_origin=True)(u1, 0.0, 10.0, 0.0, 0.0, 0.0)
         rP = make_advance(gP, 5, dt_fixed=0.01, odd=True, record_origin=True, mesh=mesh)(uP, 0.0, 10.0, 0.0, 0.0, 0.0)
         check(f"recorded origin gradients parity {tag}", np.allclose(gather(r1[7]), gather(rP[7]), atol=1e-13))
+
+        f1, fP = steady_force(u1, g1), steady_force(uP, gP, mesh)
+        check(f"steady_force parity {tag}", np.allclose(gather(f1), gather(fP), atol=1e-13 * scale, rtol=0))
+        a1 = make_advance(g1, 5, dt_fixed=0.01, forced=True)(u1, 0.0, 10.0, 0.0, 0.0, 0.0, 0.5 * f1)[0]
+        aP = make_advance(gP, 5, dt_fixed=0.01, forced=True, mesh=mesh)(uP, 0.0, 10.0, 0.0, 0.0, 0.0, 0.5 * fP)[0]
+        check(f"forced advance parity {tag}", np.allclose(gather(a1), gather(aP), atol=1e-13 * scale, rtol=0),
+              f"max rel diff {np.max(np.abs(gather(a1) - gather(aP))) / scale:.1e}")
 
 # per-process local-block assembly (single process here: emulate by assembling blocks via device_put)
 shape, ms = (32, 32, 32), (2, 2)

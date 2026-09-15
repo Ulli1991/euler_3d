@@ -366,13 +366,16 @@ def lamb_hat(u, w, g):
     return project(fft(jnp.cross(u, w, axis=0), g) * g.dealias(), g)
 
 
-def rhs(u_hat, g):
+def rhs(u_hat, g, f_hat=None):
+    """u_t = P[u x omega] (+ f). A force must already be projected and dealiased in the state
+    layout: build it with make_force (host field) or steady_force (freeze a given state)."""
     u = ifft(u_hat, g)
     w = ifft(curl_hat(u_hat, g), g)
-    return lamb_hat(u, w, g)
+    out = lamb_hat(u, w, g)
+    return out if f_hat is None else out + f_hat
 
 
-def rhs_with_max(u_hat, g):
+def rhs_with_max(u_hat, g, f_hat=None):
     """rhs plus global max|u|, max|omega| from the same physical-space fields."""
     u = ifft(u_hat, g)
     w = ifft(curl_hat(u_hat, g), g)
@@ -380,7 +383,33 @@ def rhs_with_max(u_hat, g):
     # *before* the collective, since pmax has no differentiation rule
     umax = jnp.sqrt(pmax(jnp.max(jnp.sum(lax.stop_gradient(u) ** 2, axis=0)), g))
     wmax = jnp.sqrt(pmax(jnp.max(jnp.sum(lax.stop_gradient(w) ** 2, axis=0)), g))
-    return lamb_hat(u, w, g), umax, wmax
+    out = lamb_hat(u, w, g)
+    return (out if f_hat is None else out + f_hat), umax, wmax
+
+
+# ---------------------------------------------------------------- forcing
+
+def steady_force(u_hat, g, mesh=None):
+    """The static force that makes u_hat an exact steady state of the forced equation: f = -P[u x omega].
+
+    A packet riding on this "frozen" parent sees genuinely constant shear, which is the
+    constant-M idealisation of the modulation ODEs with the parent's self-evolution removed.
+    """
+    return spmd(lambda uh: -rhs(uh, g.local()), g, mesh, in_specs=(state_spec(g),), out_specs=state_spec(g))(u_hat)
+
+
+def make_force(f, g, mesh=None, odd=False):
+    """Host physical force (global array, or this process's block) -> projected, dealiased spectral force."""
+    proj = spmd(lambda fh: project(fh, g.local()), g, mesh, in_specs=(state_spec(g),), out_specs=state_spec(g))
+    return proj(to_hat(f, g, mesh, odd))
+
+
+def make_power_input(g, mesh=None):
+    """Compiled <u, f> = integral u . f dx: the energy input rate, dE/dt of the forced equation."""
+    def fn(u_hat, f_hat):
+        gl = g.local()
+        return psum(jnp.sum(ifft(u_hat, gl) * ifft(f_hat, gl)), gl) / gl.npts * gl.volume
+    return spmd(fn, g, mesh, in_specs=(state_spec(g), state_spec(g)), out_specs=PS())
 
 
 # ---------------------------------------------------------------- time stepping
@@ -400,22 +429,22 @@ CK_B = np.array([1432997174477.0 / 9575080441755.0,
                   2277821191437.0 / 14882151754819.0])
 
 
-def step_ck(u_hat, dt, g, f0):
-    """Low-storage RK4. f0 = rhs(u_hat) already evaluated (first stage)."""
+def step_ck(u_hat, dt, g, f0, f_hat=None):
+    """Low-storage RK4. f0 = rhs(u_hat, g, f_hat) already evaluated (first stage)."""
     du = dt * f0
     u_hat = u_hat + CK_B[0] * du
     for i in range(1, 5):
-        du = CK_A[i] * du + dt * rhs(u_hat, g)
+        du = CK_A[i] * du + dt * rhs(u_hat, g, f_hat)
         u_hat = u_hat + CK_B[i] * du
     return u_hat
 
 
-def step_rk4(u_hat, dt, g, f0):
+def step_rk4(u_hat, dt, g, f0, f_hat=None):
     """Classical RK4, kept for cross-checks (needs ~2x the memory of step_ck)."""
     k1 = f0
-    k2 = rhs(u_hat + 0.5 * dt * k1, g)
-    k3 = rhs(u_hat + 0.5 * dt * k2, g)
-    k4 = rhs(u_hat + dt * k3, g)
+    k2 = rhs(u_hat + 0.5 * dt * k1, g, f_hat)
+    k3 = rhs(u_hat + 0.5 * dt * k2, g, f_hat)
+    k4 = rhs(u_hat + dt * k3, g, f_hat)
     return u_hat + dt / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
 
 
@@ -429,48 +458,60 @@ def grad_at_origin_local(u_hat, g):
 
 
 def make_advance(g, nsteps, cfl=0.5, stepper="ck", mesh=None, dt_fixed=None, odd=False,
-                 record_origin=False):
+                 record_origin=False, forced=False):
     """Compile a function advancing `nsteps` steps entirely on device.
 
     dt = cfl * dx / max|u| (or dt_fixed), capped so t never exceeds T. For the
     2/3-dealiased spectral operator the RK4 stability bound is
     cfl < 2.83 / (sqrt(3) * 2pi/3) ~ 0.78. The BKM integral of max|omega| is
     accumulated with the trapezoidal rule. With record_origin the velocity
-    gradient at the origin is stored at the start of every step.
+    gradient at the origin is stored at the start of every step. With forced
+    a static spectral force (make_force / steady_force, sharded like the state)
+    is the last argument of advance and is added to the rhs at every stage.
 
-    Returns advance(u_hat, t, T, bkm, wmax_prev, dt_prev) -> same tuple
+    Returns advance(u_hat, t, T, bkm, wmax_prev, dt_prev[, f_hat]) -> same tuple
     (+ (times, grads) if record_origin).
     """
     step = STEPPERS[stepper]
 
-    def body(i, carry):
-        u_hat, t, T, bkm, wmax_prev, dt_prev, rec_t, rec_g = carry
-        gl = g.local()
-        f0, umax, wmax = rhs_with_max(u_hat, gl)
-        bkm = bkm + 0.5 * dt_prev * (wmax_prev + wmax)
-        if record_origin:
-            rec_t = rec_t.at[i].set(t)
-            rec_g = rec_g.at[i].set(grad_at_origin_local(u_hat, gl))
-        dt = cfl * gl.dx / umax if dt_fixed is None else jnp.asarray(dt_fixed, REAL)
-        dt = jnp.maximum(jnp.minimum(dt, T - t), 0.0)
-        u_new = step(u_hat, dt, gl, f0)
-        if odd:
-            u_new = enforce_odd(u_new)
-        return (u_new, t + dt, T, bkm, wmax, dt, rec_t, rec_g)
+    def run_loop(u_hat, f_hat, t, T, bkm, wmax_prev, dt_prev, rec_t, rec_g):
+        def body(i, carry):
+            u_hat, t, T, bkm, wmax_prev, dt_prev, rec_t, rec_g = carry
+            gl = g.local()
+            f0, umax, wmax = rhs_with_max(u_hat, gl, f_hat)
+            bkm = bkm + 0.5 * dt_prev * (wmax_prev + wmax)
+            if record_origin:
+                rec_t = rec_t.at[i].set(t)
+                rec_g = rec_g.at[i].set(grad_at_origin_local(u_hat, gl))
+            dt = cfl * gl.dx / umax if dt_fixed is None else jnp.asarray(dt_fixed, REAL)
+            dt = jnp.maximum(jnp.minimum(dt, T - t), 0.0)
+            u_new = step(u_hat, dt, gl, f0, f_hat)
+            if odd:
+                u_new = enforce_odd(u_new)
+            return (u_new, t + dt, T, bkm, wmax, dt, rec_t, rec_g)
 
-    def advance_inner(u_hat, t, T, bkm, wmax_prev, dt_prev, rec_t, rec_g):
         out = lax.fori_loop(0, nsteps, body, (u_hat, t, T, bkm, wmax_prev, dt_prev, rec_t, rec_g))
         return out if record_origin else out[:6]
 
     sc = PS()
     n_out = 8 if record_origin else 6
-    inner = spmd(advance_inner, g, mesh, in_specs=(state_spec(g),) + (sc,) * 7,
-                 out_specs=(state_spec(g),) + (sc,) * (n_out - 1))
+    if forced:
+        advance_inner = run_loop
+        in_specs = (state_spec(g), state_spec(g)) + (sc,) * 7
+    else:
+        def advance_inner(u_hat, *rest):
+            return run_loop(u_hat, None, *rest)
+        in_specs = (state_spec(g),) + (sc,) * 7
+    inner = spmd(advance_inner, g, mesh, in_specs=in_specs, out_specs=(state_spec(g),) + (sc,) * (n_out - 1))
 
-    def advance(u_hat, t, T, bkm, wmax_prev, dt_prev):
+    def advance(u_hat, t, T, bkm, wmax_prev, dt_prev, f_hat=None):
         # recorder buffers enter as replicated inputs (keeps shard_map's replication typing consistent)
-        return inner(u_hat, t, T, bkm, wmax_prev, dt_prev,
-                     jnp.zeros(nsteps, REAL), jnp.zeros((nsteps, 3, 3), REAL))
+        rec = (jnp.zeros(nsteps, REAL), jnp.zeros((nsteps, 3, 3), REAL))
+        if forced:
+            if f_hat is None:
+                raise ValueError("make_advance(forced=True): advance needs the force f_hat as its last argument")
+            return inner(u_hat, f_hat, t, T, bkm, wmax_prev, dt_prev, *rec)
+        return inner(u_hat, t, T, bkm, wmax_prev, dt_prev, *rec)
 
     return advance
 

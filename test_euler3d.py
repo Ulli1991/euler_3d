@@ -7,7 +7,8 @@ import jax
 import jax.numpy as jnp
 from euler3d import (Grid, REAL, fft, ifft, at_origin, curl_hat, rhs, step_ck, step_rk4, make_advance,
                      pressure_hat, pressure_hat_poisson, make_origin_diagnostics, make_diagnostics,
-                     analyticity_strip, taylor_green, two_mode_2d, to_hat, grid_points, enforce_odd)
+                     analyticity_strip, taylor_green, two_mode_2d, to_hat, grid_points, enforce_odd,
+                     project, steady_force, make_force, make_power_input)
 
 rng = np.random.default_rng(0)
 fails = []
@@ -135,7 +136,34 @@ check("recorded gradient matches direct evaluation at start of last step",
       np.allclose(rec_g[-1], np.asarray(make_origin_diagnostics(g)(
           make_advance(g, 29, odd=True, dt_fixed=0.01)(u_hat, 0.0, 10.0, 0.0, 0.0, 0.0)[0])[0]), atol=1e-12))
 
-# ---------------------------------------------------------------- 7. timing of the compiled chunk
+# ---------------------------------------------------------------- 7. forcing: frozen parent, zero force, energy budget
+u_hat = project(u_hat, g)                                   # the odd localized field of section 6, made solenoidal
+scale = float(jnp.max(jnp.abs(u_hat)))
+f_par = steady_force(u_hat, g)
+adv_f = make_advance(g, 30, odd=True, dt_fixed=0.01, forced=True)
+u_frozen = adv_f(u_hat, 0.0, 10.0, 0.0, 0.0, 0.0, f_par)[0]
+u_free = make_advance(g, 30, odd=True, dt_fixed=0.01)(u_hat, 0.0, 10.0, 0.0, 0.0, 0.0)[0]
+drift = float(jnp.max(jnp.abs(u_frozen - u_hat))) / scale
+check("steady_force freezes the parent for 30 steps", drift < 1e-13, f"rel drift {drift:.1e}")
+check("...while the unforced parent does move", float(jnp.max(jnp.abs(u_free - u_hat))) / scale > 1e-3,
+      f"rel change {float(jnp.max(jnp.abs(u_free - u_hat))) / scale:.1e}")
+u_zero = adv_f(u_hat, 0.0, 10.0, 0.0, 0.0, 0.0, jnp.zeros_like(u_hat))[0]
+check("zero force reproduces the unforced advance exactly", float(jnp.max(jnp.abs(u_zero - u_free))) == 0.0)
+X, Y, Z = grid_points(g)
+f_hat = make_force(np.stack([np.sin(X) * np.cos(Y) * np.cos(Z), np.zeros_like(X), np.zeros_like(X)]), g)
+u0 = taylor_green(g)
+diag = make_diagnostics(g)
+power = make_power_input(g)
+dt = 1e-3
+u1 = make_advance(g, 1, dt_fixed=dt, forced=True)(u0, 0.0, 10.0, 0.0, 0.0, 0.0, f_hat)[0]
+dE = (float(diag(u1)["energy"]) - float(diag(u0)["energy"])) / dt
+P = 0.5 * (float(power(u0, f_hat)) + float(power(u1, f_hat)))
+check("forced energy budget dE/dt = <u, f>", abs(dE / P - 1) < 1e-5, f"dE/dt {dE:.8f} vs <u,f> {P:.8f}")
+check("<u_TG, P f> = (2pi)^3 / 8 analytically", abs(float(power(u0, f_hat)) / ((2 * np.pi) ** 3 / 8) - 1) < 1e-12,
+      f"{float(power(u0, f_hat)):.10f}")
+check("forced state stays divergence-free", float(diag(u1)["div"]) < 1e-10)
+
+# ---------------------------------------------------------------- 8. timing of the compiled chunk
 g = Grid.make(128)
 u = taylor_green(g)
 adv = make_advance(g, 10, 0.5, "ck")
