@@ -195,6 +195,14 @@ def init_distributed(verbose=True):
     """
     ntasks = int(os.environ.get("SLURM_NTASKS", 1))
     if ntasks > 1 and os.environ.get("JAX_COORDINATOR_ADDRESS"):
+        # XLA's sharded GPU autotuning makes every process rendezvous during compilation;
+        # with the shared per-fusion autotune cache the ranks desynchronise and the compile
+        # deadlocks (seen on viper MI300A/ROCm 7.2, jax 0.10: every multi-process run hung in
+        # the first advance chunk, single-process runs were fine). Must be set before the
+        # backend initialises, which is why it lives here and not in the submit script only.
+        flag = "--xla_gpu_shard_autotuning=false"
+        if flag not in os.environ.get("XLA_FLAGS", ""):
+            os.environ["XLA_FLAGS"] = (os.environ.get("XLA_FLAGS", "") + " " + flag).strip()
         kw = dict(coordinator_address=os.environ["JAX_COORDINATOR_ADDRESS"],
                   num_processes=ntasks, process_id=int(os.environ.get("SLURM_PROCID", 0)))
         localid = os.environ.get("SLURM_LOCALID")
