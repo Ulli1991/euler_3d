@@ -58,6 +58,7 @@ P = int(sys.argv[6]) if len(sys.argv) > 6 else 1
 FROZEN = len(sys.argv) > 7 and sys.argv[7].lower() in ("frozen", "1", "true")
 a, beta = 1.0, 0.05
 R = float(os.environ.get("PKT_R", 1.2))       # parent size; the shear is uniform to O((r/R)^4) inside it
+CFL = float(os.environ.get("PKT_CFL", 0.4))   # dt = CFL dx / max|u|
 alphas = (0.05, 0.10)
 L = 2 * np.pi
 
@@ -177,7 +178,7 @@ def main():
     f_par = steady_force(u_par, g, mesh) if FROZEN else None
     umax = float(make_diagnostics(g, mesh)(u_par)["umax"])
     chunk = 25
-    dt = 0.4 * g.dx / umax
+    dt = CFL * g.dx / umax
     nsteps = chunk * int(np.ceil(T / dt / chunk))
     dt = T / nsteps
     print(f"parent |u|max={umax:.3f}  dt={dt:.5f}  steps={nsteps}")
@@ -272,7 +273,8 @@ def main():
 
     if jax.process_index() != 0:
         return
-    tag = f"_N{N}_h{h:g}_K{K}_ell{ell:g}" + (f"_R{R:g}" if R != 1.2 else "") + ("_frozen" if FROZEN else "")
+    tag = (f"_N{N}_h{h:g}_K{K}_ell{ell:g}" + (f"_R{R:g}" if R != 1.2 else "") + (f"_cfl{CFL:g}" if CFL != 0.4 else "")
+           + ("_frozen" if FROZEN else ""))
     np.savez(f"packet_results{tag}.npz", t=t0, M=M_t, alphas=np.array(alphas),
              G=np.stack([results[al][1] for al in alphas]), m_rec=m_rec, v_rec=v_rec, m_frz=m_frz, v_frz=v_frz,
              M0=M0, params=np.array([N, h, K, ell, T, a, beta, R]),

@@ -84,10 +84,18 @@ in real Euler flow, at finite eps and K?
       exp(+lambda t), lambda ~ sqrt(a h) = 2.8 at h=8, so by t ~ 0.3 the packet extends past R
       into the region where the parent's shear falls off (chi = exp(-(r/R)^4)); the pressure
       is nonlocal and feeds that back to the origin. Test submitted: frozen h=8 K=32 T=1.6 at
-      R = 1.5 and 1.8 (PKT_R, jobs 11718976/77; tag gains _R{R} when R != 1.2). If the
-      K-independent floor drops with R, the fix for a quantitative x_tar=2 step is a larger
-      parent (R ~ 2 in a 2 pi box is the limit; beyond that a bigger box), together with
-      K ~ 128+ at 1024^3 for the exponential growth of K|m|.
+      R = 1.5 and 1.8 (PKT_R, jobs 11718976/77; tag gains _R{R} when R != 1.2). NEGATIVE:
+      departure identical to 3 digits for R = 1.2 / 1.5 / 1.8 (t=1.0: 0.286/0.284/0.286,
+      t=1.3: 0.503/0.512/0.515). The parent's finite size is not it. Observations so far: at
+      fixed tau the K16/K32 departure ratio is the same for every h (tau=1.4: 4.3/3.8/3.2 for
+      h=2/4/8; tau=2: 2.0/1.9; tau=2.8: 1.1), so the K-scaling exponent decays smoothly with
+      the accumulated strain tau = a t/eps and is gone by tau ~ 3. Note the envelope compression
+      is also a pure function of tau, ell_eff = ell exp(-tau) (lambda t = sqrt(ah) t = tau for
+      a=1), so the packet's spectral width 1/ell_eff reaches ~30 at tau=2.8 and ~75 at tau=3.8:
+      resolution may be lost at large tau independently of K. Convergence checks submitted
+      (2026-09-15): N=256 K=16/32 h=8 frozen T=1.6 (jobs 11719998/11719999, apudev) vs the 512
+      runs, and 512 with the time step halved (PKT_CFL=0.2, job 11720000). Where 256 and 512
+      agree the floor is physical.
 
 Cost: apudev for shakedowns; 4–8 APU nodes, minutes-to-hours per run. `submit_packet_viper.sh`.
 

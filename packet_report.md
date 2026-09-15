@@ -17,6 +17,8 @@
 | frozen | 4 | 0.500 | 32 | 0.6 | 1.2 | 1.2 |  0.002 |  0.010 |  0.036 |  0.126 |  0.208 |  1.000 |  1.000 |  0.999 |  0.986 |  0.953 |  1.20 | ----- |
 | frozen | 8 | 0.354 | 16 | 0.6 | 1.2 | 1.2 |  0.048 |  0.155 |  0.281 |  0.317 |  0.374 |  0.998 |  0.977 |  0.897 |  0.597 |  0.525 |  1.20 | ----- |
 | frozen | 8 | 0.354 | 32 | 0.6 | 1.2 | 3.2 |  0.007 |  0.049 |  0.148 |  0.286 |  0.503 |  1.000 |  0.998 |  0.982 |  0.838 |  0.709 |  1.72 | ----- |
+| frozen | 8 | 0.354 | 32 | 0.6 | 1.5 | 1.6 |  0.007 |  0.048 |  0.146 |  0.284 |  0.512 |  1.000 |  0.998 |  0.983 |  0.839 |  0.717 |  1.60 | ----- |
+| frozen | 8 | 0.354 | 32 | 0.6 | 1.8 | 1.6 |  0.008 |  0.049 |  0.147 |  0.286 |  0.515 |  1.000 |  0.998 |  0.983 |  0.838 |  0.718 |  1.60 | ----- |
 | frozen | 8 | 0.354 | 64 | 0.6 | 1.2 | 3.2 |  0.001 |  0.007 |  0.041 |  0.150 |  0.455 |  1.000 |  1.000 |  0.999 |  0.964 |  0.817 |  1.43 | ----- |
 
 t_res: parent strip >= 2 dx (from the log) and packet wavenumber K|m| < kcut/1.5. t_wkb: first time K|m| L_par < 5, L_par = sqrt(|M|/|grad^3 u(0)|); the plane-wave pressure closure fails from about there.
@@ -36,6 +38,8 @@ t_res: parent strip >= 2 dx (from the log) and packet wavenumber K|m| < kcut/1.5
 | frozen | 4 | 32 | 0.6 | 1.20 | 0.54 | 0.457 | 0.349 | -0.046 | -0.864 | -0.152 | -0.093 | 14.9 | 11.4 | 0.9981 | 0.9964 | 0.303 |
 | frozen | 8 | 16 | 0.6 | 1.20 | 0.76 | 0.901 | 0.085 | -0.030 | 0.822 | -1.069 | -2.786 | 36.6 | 87.1 | 0.6366 | 0.4391 | 0.422 |
 | frozen | 8 | 32 | 0.6 | 1.72 | 1.09 | 0.550 | 0.151 | -0.894 | 0.856 | -2.641 | -1.907 | 73.7 | 84.8 | 0.9740 | 0.7733 | 0.557 |
+| frozen | 8 | 32 | 0.6 | 1.60 | 1.01 | 0.690 | 0.134 | -0.510 | 0.563 | -2.457 | -1.447 | 67.4 | 85.5 | 0.9354 | 0.7216 | 0.548 |
+| frozen | 8 | 32 | 0.6 | 1.60 | 1.01 | 0.688 | 0.115 | -0.517 | 0.386 | -2.466 | -1.171 | 67.5 | 86.4 | 0.9252 | 0.7150 | 0.514 |
 | frozen | 8 | 64 | 0.6 | 1.43 | 0.91 | 0.870 | 0.435 | -0.194 | -1.236 | -1.996 | -0.233 | 55.8 | 15.5 | 0.7624 | 0.9388 | 0.556 |
 
 a2 = p2.M q2, beta2 = (n2.M q2)/a2 with (p2, q2, n2) the next generation's frame: from the ODE (m/|m|, v/|v|) and from the leading singular pair of the measured dG. angle(p2, n) = how far the ray turned from n toward p. The paper's asymptotics assume x_tar >= 2. Conditioning: a2 and beta2 are bilinear in the frame vectors and M has the entry h, so a frame error of angle theta moves a2 by ~h theta and beta2 (a ratio of two small numbers) by more; p2.p2 and q2.q2 are the robust measures of the frame transfer, the a2/beta2 columns are only meaningful where those are ~1.
