@@ -25,6 +25,9 @@ parent's own evolution and the packet leaving the origin. Phase 2 (frozen parent
 Forcing feature landed 2026-09-15; frozen-parent runs at K=16 and K=32 done (Phase 2 verdict:
 constant-shear ODE is exact up to finite-K corrections, the unfrozen departure is the parent).
 Scale-separation test (K=32, ell=0.3) negative: late departure ~0.3 independent of K and ell.
+Pressure-closure diagnostic then pinned it down: the ODE's only approximation (plane-wave
+pressure closure) fails once K|m| L_par < ~5, and the parent's shear-uniformity scale L_par at
+the origin collapses at the strip rate exp(-3.4 t). Not a shear-definition problem.
 
 ---
 
@@ -92,13 +95,44 @@ confound and tests the constant-shear idealisation cleanly.
       parent strip is ~0.04 wide by t=0.7, far below either envelope, so neither run is in the
       scale-separated regime; reaching it needs ell < strip width, i.e. K of several hundred at
       K*ell ~ 10, beyond 512^3. Trust only t <= 0.8 (parent under-resolved from 0.86, K|m| > 100
-      by T). Interpretation: "M(t) at the origin" is the wrong shear for the packet, but not
-      because of envelope averaging at these scales; the next candidate is the shear along the
-      packet's actual trajectory / the strip-scale non-uniformity itself. Decision pending:
-      replace origin-M by an envelope-weighted (or Lagrangian) shear in the ODE and re-test.
-      Files: packet_results_N512_K32_ell0.3.npz / .png. Output tags now carry ell
+      by T). Files: packet_results_N512_K32_ell0.3.npz / .png. Output tags now carry ell
       (`_N{N}_K{K}_ell{ell}[_frozen]`); the K32/ell0.6 unfrozen data file was overwritten by
       this run and regenerated as job 11717923 (table bit-identical to job 11716720).
+- [x] Pressure-closure diagnostic (2026-09-15, jobs 11718220-22: 512^3 K=16, K=32, K=16 frozen).
+      At the fixed point the packet gradient obeys the EXACT equation
+      dG' = -(M dG + dG M) - dH, dH = Hess p(0) increment (u(0) = w(0) = 0 by oddness: no
+      advection, no parent-curvature term, and the Lagrangian shear IS the origin shear, so
+      "redefine the shear" was never a candidate). The modulation ODE is this equation with the
+      plane-wave closure dH_wkb = -2 m m^T (m.M dG m)/|m|^4 as its ONLY approximation.
+      packet_experiment.py now records Hess p(0) every chunk and prints |dH| vs |dH_wkb|, their
+      alignment, the m m^T fraction of dH, the parent's shear-uniformity scale
+      L_par = sqrt(|M|/|grad^3 u(0)|) (make_origin_curvature) and the WKB parameter K|m| L_par.
+      RESULT: the departure is the closure, and the closure fails because scale separation
+      between the packet and the parent collapses at the strip rate.
+        * L_par at the origin decays like the analyticity strip: 1.02 (t=0.06) -> 0.076 (t=0.8),
+          rate 3.5/time unit vs delta ~ exp(-3.4 t). K|m| meanwhile dips (16 -> 8.5 at t=0.7 for
+          K=16 as the ray turns), so K|m| L_par drops below 5 at t=0.36 (K=16) and t=0.58 (K=32)
+          -- 0.22 apart = ln 2 / 3.4 -- and below 1 by t~0.8 for both.
+        * Closure error |dH - dH_wkb|/|dH|: K=32 holds to t~0.3 (0.02 at t=0, 0.23 at 0.29,
+          0.59 at 0.40, 0.85 at 0.57); K=16 never holds (0.25 at t=0, 0.82 at 0.23, 0.95 at 0.40).
+          From t~0.5 the measured dH is 1.5-2x the closure, rotated off m m^T (cos 0.3-0.6),
+          and comparable to the local term (|dH| 5.3 vs |MdG+dGM| 3.7 at t=0.57, K=16), i.e. a
+          dominant term of the gradient equation is wrong -> the ~0.3 departure. Once
+          K|m| L_par < 1 both K are equally wrong, which is why the late departure is K- and
+          ell-independent. Linear in alpha throughout (dH2/dH1 = 1.99-2.00).
+        * Frozen K=16 control: L_par = infinite (shear uniform to 4th order), yet the closure
+          error still grows 0.25 -> 0.97 by t=0.7 because the parent shear squeezes the packet
+          envelope (ell_eff ~ ell exp(-2t), K ell_eff ~ 2.4 at t=0.7); the finite-K envelope
+          correction of the frozen runs. The pressure term is subdominant there (|dH|/|local|
+          ~ 0.4), which is why the frozen amplitude departure stays small and vanishes with K.
+        * Closure residual at t=0 scales like (K ell)^-4: 0.25 at K ell=9.6, 0.016 at 19.2.
+      VERDICT: nothing to fix in the shear. The one-step cascade on this parent is WKB-valid only
+      while K|m| L_par(t) >~ 5, and L_par(t) ~ exp(-3.4 t) so each K doubling buys 0.2 time units
+      (same logarithmic wall as the resolution). x(T) = 0.54 vs the paper's x_tar >= 2 cannot be
+      reached by raising K on a self-steepening parent; the frozen (forced) parent is the regime
+      where the step is quantitatively right, which is exactly the forced-construction setting.
+      Files: packet_results_N512_K{16,32}_ell0.6.npz, packet_results_N512_K16_ell0.6_frozen.npz
+      (regenerated with the closure table; main tables identical to the earlier runs).
 - [ ] Test forced-construction ingredients directly: hold generation-n shear exactly, measure
       generation-(n+1) growth rate against the paper's forced cascade step.
 

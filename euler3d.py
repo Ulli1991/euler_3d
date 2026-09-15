@@ -554,6 +554,23 @@ def make_origin_diagnostics(g, mesh=None):
     return spmd(fn, g, mesh, in_specs=(state_spec(g),), out_specs=(PS(), PS()))
 
 
+def make_origin_curvature(g, mesh=None):
+    """Compiled third velocity gradient at the origin, D[c, a, b, d] = d_a d_b d_d u_c (0).
+
+    For odd flows the second gradient vanishes at the origin, so this is the leading
+    measure of how fast the shear grad u varies around the fixed point: the length
+    L_par = sqrt(|grad u(0)| / |D|) is the scale over which the shear is uniform, and
+    K|m| L_par is the WKB parameter of a packet of local wavenumber K m riding on it.
+    """
+    def fn(u_hat):
+        gl = g.local()
+        k = gl.kvec()
+        dh = (-1j * k[None, :, None, None] * k[None, None, :, None] * k[None, None, None, :]
+              * u_hat[:, None, None, None])
+        return jax.vmap(jax.vmap(jax.vmap(jax.vmap(lambda f: at_origin(f, gl)))))(dh)
+    return spmd(fn, g, mesh, in_specs=(state_spec(g),), out_specs=PS())
+
+
 def make_diagnostics(g, mesh=None):
     def fn(u_hat):
         gl = g.local()

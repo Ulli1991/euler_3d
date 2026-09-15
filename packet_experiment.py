@@ -14,6 +14,15 @@ Protocol (all runs odd-symmetric, so the origin is a fixed particle, fixed dt):
   predicted increment  dG_pred(t) = alpha_i v(t) (x) m(t), ODE driven by the *recorded* M(t)
   reference            same ODE with M frozen at M(0) (the paper's constant-shear idealisation)
 
+Pressure-closure diagnostic (added 2026-09-15). At the fixed point the exact gradient equation
+is dG' = -(M dG + dG M) - dH with dH = Hess p_1(0) - Hess p_0(0) the packet's pressure Hessian
+(u(0) = w(0) = 0 by oddness, so no advection or parent-curvature terms). The modulation ODE is
+exactly this equation with the plane-wave closure dH_wkb = -2 m m^T (m.M dG m)/|m|^4, which
+is its only approximation. Both dH (measured every chunk) and dH_wkb (from the measured dG and
+the ODE's m) are tabulated, so a departure is attributed to the closure, not to "the shear".
+The parent's shear-uniformity scale L_par = sqrt(|M|/|grad^3 u(0)|) and the WKB parameter
+K|m| L_par are printed alongside.
+
 Parent:  u = curl[ chi(|x|/R) A ],  chi = exp(-(r/R)^4),  A = (M0 x) x x / 3  so that grad u(0) = M0 exactly
          (curl(x x v) = -3 v for linear div-free v = M0 x), M0 = B + h q p^T with
          B = a p q^T + a beta n q^T, frame (p, q, n) = (e_x, e_y, e_z) as in Sec. 4.1.
@@ -34,7 +43,7 @@ import jax
 import jax.numpy as jnp
 from scipy.integrate import solve_ivp
 
-from euler3d import (setup, make_advance, make_diagnostics, make_origin_diagnostics, to_hat,
+from euler3d import (setup, make_advance, make_diagnostics, make_origin_diagnostics, make_origin_curvature, to_hat,
                      analyticity_strip, init_distributed, local_slices, spmd, state_spec, curl_hat, project,
                      enforce_odd, steady_force, REAL)
 
@@ -120,12 +129,18 @@ def packet_ode(times, Mseries, m0, v0):
 
 
 # ---------------------------------------------------------------- runs
-def run_case(g, mesh, u_hat, dt, nsteps, label, chunk=25, f_hat=None):
+def run_case(g, mesh, u_hat, dt, nsteps, label, chunk=25, f_hat=None, origin=None, curvature=None):
+    """Advance nsteps; returns (times, grad u(0) per step, final strip width, Hessian p(0) and
+    |grad^3 u(0)| sampled at t=0 and every chunk boundary)."""
     assert nsteps % chunk == 0
     diag = make_diagnostics(g, mesh)
+    origin = origin or make_origin_diagnostics(g, mesh)
+    curvature = curvature or make_origin_curvature(g, mesh)
     adv = make_advance(g, chunk, mesh=mesh, dt_fixed=dt, odd=True, record_origin=True, forced=f_hat is not None)
     t, bkm, wp, dp = 0.0, 0.0, 0.0, 0.0
     times, grads = [], []
+    hess = [np.asarray(origin(u_hat)[1])]
+    curv = [float(jnp.linalg.norm(curvature(u_hat)))]
     wall = time.time()
     done = 0
     while done < nsteps:
@@ -133,15 +148,17 @@ def run_case(g, mesh, u_hat, dt, nsteps, label, chunk=25, f_hat=None):
         times.append(np.asarray(rt)); grads.append(np.asarray(rg))
         done += chunk
         t = float(t)
+        hess.append(np.asarray(origin(u_hat)[1]))
+        curv.append(float(jnp.linalg.norm(curvature(u_hat))))
         d = diag(u_hat)
         delta, _, _ = analyticity_strip(d["spectrum"], g)
         if jax.process_index() == 0:
             print(f"  {label}: t={t:.4f} E={float(d['energy']):.8f} |w|max={float(d['wmax']):.3f} "
                   f"delta={delta:.3e} ({'ok' if delta >= 2 * g.dx else 'UNDER-RESOLVED'}) "
                   f"|grad u(0)|={float(jnp.linalg.norm(d['gradient'])):.4f} ({time.time() - wall:.0f}s)", flush=True)
-    G_end = np.asarray(make_origin_diagnostics(g, mesh)(u_hat)[0])
+    G_end = np.asarray(origin(u_hat)[0])
     times = np.concatenate(times); grads = np.concatenate(grads)
-    return np.append(times, t), np.concatenate([grads, G_end[None]]), float(delta)
+    return np.append(times, t), np.concatenate([grads, G_end[None]]), float(delta), np.stack(hess), np.array(curv)
 
 
 def main():
@@ -163,7 +180,9 @@ def main():
     dt = T / nsteps
     print(f"parent |u|max={umax:.3f}  dt={dt:.5f}  steps={nsteps}")
 
-    t0, M_t, delta0 = run_case(g, mesh, u_par, dt, nsteps, "R0 parent", f_hat=f_par)
+    origin, curvature = make_origin_diagnostics(g, mesh), make_origin_curvature(g, mesh)
+    t0, M_t, delta0, H0, D0 = run_case(g, mesh, u_par, dt, nsteps, "R0 parent", f_hat=f_par,
+                                       origin=origin, curvature=curvature)
     print("grad u(0) at t=0 measured:\n", np.array2string(M_t[0], precision=4), "\nprescribed M0:\n", M0)
     if FROZEN:
         print(f"frozen parent check: max_t |M(t) - M(0)| = {np.max(np.abs(M_t - M_t[0])):.2e} (should be roundoff)")
@@ -171,8 +190,9 @@ def main():
     results = {}
     for i, alpha in enumerate(alphas, 1):
         u = u_par + packet_state(g, mesh, alpha)
-        ti, Gi, deltai = run_case(g, mesh, u, dt, nsteps, f"R{i} alpha={alpha}", f_hat=f_par)
-        results[alpha] = (ti, Gi, deltai)
+        ti, Gi, deltai, Hi, _ = run_case(g, mesh, u, dt, nsteps, f"R{i} alpha={alpha}", f_hat=f_par,
+                                         origin=origin, curvature=curvature)
+        results[alpha] = (ti, Gi, deltai, Hi)
 
     # predictions
     m_rec, v_rec = packet_ode(t0, M_t, n, q)
@@ -203,6 +223,33 @@ def main():
         print(f"{line[0]:5.3f}  {line[1]:8.3f} {line[2]:8.3f}   {line[3]:8.3f}    {line[4]:8.3f}      "
               f"{line[5]:7.4f}         {line[6]:.2e}        {line[7]:.3f}        {line[8]:5.1f}")
 
+    # ---- pressure-closure diagnostic: measured packet pressure Hessian vs the plane-wave closure
+    jH = np.arange(0, len(t0), chunk)                  # chunk boundaries (t0 has nsteps+1 entries)
+    assert len(jH) == len(H0), (len(jH), len(H0))
+    alpha = alphas[0]
+    print("\n pressure closure at the origin (alpha=%.2f; dH = Hess p(0) increment, dH_wkb = -2 m m^T (m.M dG m)/|m|^4"
+          " from the measured dG):" % alpha)
+    print(" t      |dH|/a   |dH_wkb|/a  |dH-dH_wkb|/|dH|  <dH,dH_wkb>  |mm^T-frac|  lin(dH2/dH1)  |MdG+dGM|/a   L_par   K|m|L_par")
+    closure = []
+    for i, j in enumerate(jH):
+        M = M_t[j]; m = m_rec[j]
+        dG = (results[alpha][1][j] - M) / alpha
+        dH = (results[alpha][3][i] - H0[i]) / alpha
+        mm = np.outer(m, m) / (m @ m)
+        dH_wkb = -2 * mm * (m @ M @ dG @ m) / (m @ m)
+        nH, nW = np.linalg.norm(dH), np.linalg.norm(dH_wkb)
+        rel = np.linalg.norm(dH - dH_wkb) / nH if nH > 0 else np.nan
+        cos = np.sum(dH * dH_wkb) / (nH * nW) if nH * nW > 0 else np.nan
+        frac = abs(m @ dH @ m) / (m @ m) / nH if nH > 0 else np.nan
+        dH2 = results[alphas[1]][3][i] - H0[i]
+        lin = np.linalg.norm(dH2) / np.linalg.norm(results[alpha][3][i] - H0[i]) if nH > 0 else np.nan
+        local = np.linalg.norm(M @ dG + dG @ M)
+        L_par = np.sqrt(np.linalg.norm(M) / D0[i]) if D0[i] > 0 else np.inf
+        closure.append([t0[j], nH, nW, rel, cos, frac, lin, local, L_par, K * np.linalg.norm(m) * L_par])
+        print(f"{t0[j]:5.3f}  {nH:8.3f}  {nW:8.3f}      {rel:7.3f}        {cos:7.4f}     {frac:7.3f}      {lin:6.3f}       "
+              f"{local:8.3f}     {L_par:6.3f}   {K * np.linalg.norm(m) * L_par:7.1f}")
+    closure = np.array(closure)
+
     # ---- frame transfer at the end (paper's (4.10)/(4.11) quantities), from the measured increment
     j = len(t0) - 1
     dG = results[alphas[0]][1][j] - M_t[j]
@@ -226,14 +273,15 @@ def main():
     tag = f"_N{N}_K{K}_ell{ell:g}" + ("_frozen" if FROZEN else "")
     np.savez(f"packet_results{tag}.npz", t=t0, M=M_t, alphas=np.array(alphas),
              G=np.stack([results[al][1] for al in alphas]), m_rec=m_rec, v_rec=v_rec, m_frz=m_frz, v_frz=v_frz,
-             M0=M0, params=np.array([N, h, K, ell, T, a, beta, R]))
+             M0=M0, params=np.array([N, h, K, ell, T, a, beta, R]),
+             tH=t0[jH], H0=H0, H=np.stack([results[al][3] for al in alphas]), D0=D0, closure=closure)
 
     # ---- figure
     try:
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
-        fig, ax = plt.subplots(1, 3, figsize=(15, 4.2))
+        fig, ax = plt.subplots(1, 4, figsize=(20, 4.2))
         for alpha, c in zip(alphas, ("C0", "C1")):
             dG = results[alpha][1] - M_t
             ax[0].plot(t0, np.linalg.norm(dG, axis=(1, 2)) / alpha, c, label=f"measured, alpha={alpha}")
@@ -251,6 +299,11 @@ def main():
             for jj in range(3):
                 ax[2].plot(t0, M_t[:, i, jj], label=f"M{'xyz'[i]}{'xyz'[jj]}")
         ax[2].set_xlabel("t"); ax[2].set_title("parent gradient at the origin"); ax[2].legend(fontsize=7, ncol=3)
+        ax[3].plot(closure[:, 0], closure[:, 1], "C0", label="|dH| measured")
+        ax[3].plot(closure[:, 0], closure[:, 2], "k--", label="|dH_wkb| plane-wave closure")
+        ax[3].plot(closure[:, 0], closure[:, 7], "C2:", label="|M dG + dG M| (local term)")
+        ax[3].set_xlabel("t"); ax[3].set_yscale("log"); ax[3].legend(fontsize=8)
+        ax[3].set_title("packet pressure Hessian at the origin")
         fig.tight_layout(); fig.savefig(f"packet_experiment{tag}.png", dpi=130)
         print(f"wrote packet_experiment{tag}.png")
     except ImportError:
