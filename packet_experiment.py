@@ -33,7 +33,7 @@ Usage:  python packet_experiment.py [N] [h] [K] [ell] [T] [P] [frozen]
          "frozen": hold the parent stationary with the static force f = -P[u_par x omega_par]
          (steady_force), so the packet rides on genuinely constant shear and the frozen-M ODE
          is the exact prediction to test)
-Outputs: packet_results_N{N}_K{K}_ell{ell}[_frozen].npz, packet_experiment_N{N}_K{K}_ell{ell}[_frozen].png,
+Outputs: packet_results_N{N}_h{h}_K{K}_ell{ell}[_frozen].npz, packet_experiment_N{N}_h{h}_K{K}_ell{ell}[_frozen].png,
          and a table on stdout.
 """
 import sys
@@ -270,7 +270,7 @@ def main():
 
     if jax.process_index() != 0:
         return
-    tag = f"_N{N}_K{K}_ell{ell:g}" + ("_frozen" if FROZEN else "")
+    tag = f"_N{N}_h{h:g}_K{K}_ell{ell:g}" + ("_frozen" if FROZEN else "")
     np.savez(f"packet_results{tag}.npz", t=t0, M=M_t, alphas=np.array(alphas),
              G=np.stack([results[al][1] for al in alphas]), m_rec=m_rec, v_rec=v_rec, m_frz=m_frz, v_frz=v_frz,
              M0=M0, params=np.array([N, h, K, ell, T, a, beta, R]),

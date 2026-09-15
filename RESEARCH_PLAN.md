@@ -31,7 +31,7 @@ the origin collapses at the strip rate exp(-3.4 t). Not a shear-definition probl
 
 ---
 
-## Phase 1 — One-step cascade validation (running)
+## Phase 1 — One-step cascade validation (done; report in packet_report.md)
 
 Question: does the wave-packet mechanism of the Sept 2026 constructions operate quantitatively
 in real Euler flow, at finite eps and K?
@@ -43,9 +43,35 @@ in real Euler flow, at finite eps and K?
 - [x] K-refinement, K=32 at 512^3 (K*ell = 19.2): early departure scales away with K
       (t=0.3: 0.038 -> 0.004, t=0.5: 0.19 -> 0.07), late departure persists (t=0.7: 0.32 -> 0.28,
       t=0.8: 0.36 -> 0.34). Verdict: finite-frequency correction early, missing physics late.
-      Files: packet_results_N512_K{16,32}_ell0.6.npz. K=64 at 1024^3 deferred (not needed for the verdict).
-- [ ] Report: measured vs predicted (a2/a, beta2, frame rotation) across (K, eps) — the
-      renormalization-step data the constructions assume.
+      Files: packet_results_N512_h4_K{16,32}_ell0.6.npz. K=64 at 1024^3 deferred (not needed for the verdict).
+- [x] Report (2026-09-15): `packet_report.py` -> `packet_report.md` / `.png`, over every
+      packet_results_N512_*.npz. eps sweep added at h=2 (eps=0.71) and h=8 (eps=0.35), jobs
+      11718340-45. Departure |meas-ODE|/ODE at 512^3, ell=0.6:
+          evolving parent          t=0.3   0.5    0.7    1.0    t_res  t_wkb(K|m|L_par<5)
+            h=2  K=32             0.001  0.006  0.040  0.229   1.20   0.98
+            h=4  K=16             0.038  0.187  0.315  0.512   0.80   0.40
+            h=4  K=32             0.004  0.071  0.276  0.505   0.80   0.63
+            h=8  K=32             0.070  0.402  0.851  0.984   0.46   0.37
+          frozen parent
+            h=2  K=16 / K=32      0.010/0.001  0.028/0.003  0.060/0.008  0.134/0.031
+            h=4  K=16 / K=32      0.020/0.002  0.063/0.010  0.137/0.036  0.258/0.126
+            h=8  K=16 / K=32      0.048/0.007  0.155/0.049  0.281/0.148  0.317/0.286
+      Evolving parent: the departure onset follows t_wkb, which follows the parent's steepening
+      rate (t_res 1.2 -> 0.8 -> 0.46 for h = 2, 4, 8), i.e. the WKB-collapse mechanism of the
+      closure diagnostic holds across eps. Frozen parent: departure is a finite-K envelope
+      correction that (i) vanishes with K at every (h, t) (factor 4-10 per K doubling at t <= 0.7)
+      and (ii) at fixed K is roughly a function of the paper's tau = a t / eps (h=8 at t=0.71,
+      tau=2: 0.15; h=4 at t=1.0, tau=2: 0.13 for K=32), consistent with envelope compression by
+      the accumulated strain. Frame transfer: with the frozen parent the next generation's frame
+      (p2, q2) from the measured dG matches the ODE to p2.p2, q2.q2 >= 0.995 at h <= 4 (K=32:
+      0.9999/0.9998 at h=2, 0.998/0.996 at h=4), degrading at h=8, T=1.2 (0.90/0.79, K=32).
+      a2/a and beta2 themselves are ill-conditioned (bilinear in the frame with the entry h in M)
+      and only meaningful where those dot products are ~1; there they agree to 10-25%. The
+      furthest any run got into the paper's regime is x = 0.76 (h=8 frozen, T=1.2) vs the
+      asymptotics' x_tar >= 2. Evolving parents cannot get there (WKB collapse at t_wkb <
+      t(x=2)); the frozen parent can, because K|m| stays ~K and the parent stays resolved:
+      submitted h=8 frozen T=3.2 (x(T)=2.0, tau=9) at K=32 and K=64 (jobs 11718381/11718380,
+      8 GPUs each) as the direct test of (4.10)/(4.11) at x_tar=2.
 
 Cost: apudev for shakedowns; 4–8 APU nodes, minutes-to-hours per run. `submit_packet_viper.sh`.
 
@@ -80,7 +106,7 @@ confound and tests the constant-shear idealisation cleanly.
       (|grad u(0)| 4 -> 25, strip width 1.3 -> 0.02) its gradient becomes non-uniform across the
       packet envelope (ell = 0.6) and "M(t) at the origin" no longer describes the shear the
       packet sees. Scale separation packet/parent is the ingredient the ODE needs.
-      Files: packet_results_N512_K{16,32}_ell0.6_frozen.npz / .png.
+      Files: packet_results_N512_h4_K{16,32}_ell0.6_frozen.npz / .png.
 - [x] Scale-separation test (2026-09-15, job 11716955): unfrozen 512^3, K=32, ell=0.3 (same
       K*ell = 9.6 as the K=16 baseline, half the envelope). NEGATIVE: the late departure did not
       drop. Departure from the recorded-M ODE, unfrozen 512^3:
@@ -95,8 +121,8 @@ confound and tests the constant-shear idealisation cleanly.
       parent strip is ~0.04 wide by t=0.7, far below either envelope, so neither run is in the
       scale-separated regime; reaching it needs ell < strip width, i.e. K of several hundred at
       K*ell ~ 10, beyond 512^3. Trust only t <= 0.8 (parent under-resolved from 0.86, K|m| > 100
-      by T). Files: packet_results_N512_K32_ell0.3.npz / .png. Output tags now carry ell
-      (`_N{N}_K{K}_ell{ell}[_frozen]`); the K32/ell0.6 unfrozen data file was overwritten by
+      by T). Files: packet_results_N512_h4_K32_ell0.3.npz / .png. Output tags now carry ell
+      (`_N{N}_h{h}_K{K}_ell{ell}[_frozen]`); the K32/ell0.6 unfrozen data file was overwritten by
       this run and regenerated as job 11717923 (table bit-identical to job 11716720).
 - [x] Pressure-closure diagnostic (2026-09-15, jobs 11718220-22: 512^3 K=16, K=32, K=16 frozen).
       At the fixed point the packet gradient obeys the EXACT equation
@@ -131,7 +157,7 @@ confound and tests the constant-shear idealisation cleanly.
       (same logarithmic wall as the resolution). x(T) = 0.54 vs the paper's x_tar >= 2 cannot be
       reached by raising K on a self-steepening parent; the frozen (forced) parent is the regime
       where the step is quantitatively right, which is exactly the forced-construction setting.
-      Files: packet_results_N512_K{16,32}_ell0.6.npz, packet_results_N512_K16_ell0.6_frozen.npz
+      Files: packet_results_N512_h4_K{16,32}_ell0.6.npz, packet_results_N512_h4_K16_ell0.6_frozen.npz
       (regenerated with the closure table; main tables identical to the earlier runs).
 - [ ] Test forced-construction ingredients directly: hold generation-n shear exactly, measure
       generation-(n+1) growth rate against the paper's forced cascade step.
