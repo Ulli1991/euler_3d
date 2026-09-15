@@ -98,8 +98,7 @@ confound and tests the constant-shear idealisation cleanly.
       replace origin-M by an envelope-weighted (or Lagrangian) shear in the ODE and re-test.
       Files: packet_results_N512_K32_ell0.3.npz / .png. Output tags now carry ell
       (`_N{N}_K{K}_ell{ell}[_frozen]`); the K32/ell0.6 unfrozen data file was overwritten by
-      this run and is being regenerated (job 11717923); its table is in
-      slurm_logs/packet.out.11716720.
+      this run and regenerated as job 11717923 (table bit-identical to job 11716720).
 - [ ] Test forced-construction ingredients directly: hold generation-n shear exactly, measure
       generation-(n+1) growth rate against the paper's forced cascade step.
 
