@@ -70,8 +70,24 @@ in real Euler flow, at finite eps and K?
       furthest any run got into the paper's regime is x = 0.76 (h=8 frozen, T=1.2) vs the
       asymptotics' x_tar >= 2. Evolving parents cannot get there (WKB collapse at t_wkb <
       t(x=2)); the frozen parent can, because K|m| stays ~K and the parent stays resolved:
-      submitted h=8 frozen T=3.2 (x(T)=2.0, tau=9) at K=32 and K=64 (jobs 11718381/11718380,
-      8 GPUs each) as the direct test of (4.10)/(4.11) at x_tar=2.
+      ran h=8 frozen T=3.2 (x(T)=2.0, tau=9) at K=32 and K=64 (jobs 11718381/11718380).
+      RESULT: x_tar=2 is NOT reachable this way either. On the frozen shear the packet's
+      wavenumber grows exponentially, K|m| = 32 -> 7234 and 64 -> 14468 by T (m' = -M^T m with
+      the h entry), so the packet leaves the grid (kcut = 171) at t ~ 1.7 / 1.4, before x = 1.1.
+      Note the analyticity-strip flag is meaningless for the packet runs (it fits the packet's
+      own spectral bump and even goes negative); packet_report.py now uses K|m| < kcut/1.5 for
+      the packet's resolved window. Within it the frozen departure at h=8 becomes K-INDEPENDENT:
+      t=0.7: 0.28/0.15/0.04 (K=16/32/64), t=1.0: 0.32/0.29/0.15, t=1.3: 0.37/0.50/0.46. The
+      finite-K scaling is lost once tau = a t/eps >~ 3, so there is a second, K-independent
+      correction to the constant-shear step on this parent. Candidate: the parent's finite size
+      R = 1.2 -- the shear stretches the packet envelope along the expanding direction as
+      exp(+lambda t), lambda ~ sqrt(a h) = 2.8 at h=8, so by t ~ 0.3 the packet extends past R
+      into the region where the parent's shear falls off (chi = exp(-(r/R)^4)); the pressure
+      is nonlocal and feeds that back to the origin. Test submitted: frozen h=8 K=32 T=1.6 at
+      R = 1.5 and 1.8 (PKT_R, jobs 11718976/77; tag gains _R{R} when R != 1.2). If the
+      K-independent floor drops with R, the fix for a quantitative x_tar=2 step is a larger
+      parent (R ~ 2 in a 2 pi box is the limit; beyond that a bigger box), together with
+      K ~ 128+ at 1024^3 for the exponential growth of K|m|.
 
 Cost: apudev for shakedowns; 4–8 APU nodes, minutes-to-hours per run. `submit_packet_viper.sh`.
 

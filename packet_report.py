@@ -23,7 +23,7 @@ import sys
 import numpy as np
 
 pattern = sys.argv[1] if len(sys.argv) > 1 else "packet_results_N512_h*_K*_ell*.npz"
-T_DEP = (0.3, 0.5, 0.7, 1.0)
+T_DEP = (0.3, 0.5, 0.7, 1.0, 1.3)
 P0, Q0, N0 = np.eye(3)
 
 
@@ -67,6 +67,7 @@ for f in sorted(glob.glob(pattern)):
     N, h, K, ell, T, a, beta, R = d["params"]
     N, K = int(N), int(K)
     frozen = f.endswith("_frozen.npz")
+    R = float(R)
     eps = np.sqrt(a / h)
     t, M, G, m, v = d["t"], d["M"], d["G"], d["m_rec"], d["v_rec"]
     alpha = float(d["alphas"][0])
@@ -76,37 +77,43 @@ for f in sorted(glob.glob(pattern)):
     dep = np.abs(meas - pred) / pred
     pm = np.einsum("ti,tj->tij", v, m)
     align = np.sum(dG * pm, axis=(1, 2)) / (np.linalg.norm(dG, axis=(1, 2)) * np.linalg.norm(pm, axis=(1, 2)))
-    t_res = T if frozen else resolved_time(N, float(h), K, float(ell), frozen)
+    # resolved window: parent strip >= 2 dx (log) AND packet wavenumber K|m| below kcut/1.5 (its
+    # envelope is compressed by the shear, so its spectrum is a broad bump around K|m|)
+    kcut = N / 3.0
+    over = np.where(K * np.linalg.norm(m, axis=1) > kcut / 1.5)[0]
+    t_pkt = float(t[over[0]]) if len(over) else float(T)
+    t_par = T if frozen else resolved_time(N, float(h), K, float(ell), frozen)
+    t_res = min(t_pkt, t_par if t_par is not None else T)
     cl = d["closure"] if "closure" in d else None
     t_wkb = None
     if cl is not None and not frozen:
         below = np.where(cl[:, 9] < 5)[0]
         t_wkb = float(cl[below[0], 0]) if len(below) else None
-    t_eval = T if frozen else min(0.8, t_res if t_res is not None else 0.8)
+    t_eval = min(T, t_res) if frozen else min(0.8, t_res)
     j = int(np.argmin(np.abs(t - t_eval)))
     fs = frame_step(dG[j], m[j], v[j], M[j])
-    runs.append(dict(file=f, h=float(h), K=K, ell=float(ell), eps=eps, frozen=frozen, T=float(T),
+    runs.append(dict(file=f, h=float(h), K=K, ell=float(ell), R=R, eps=eps, frozen=frozen, T=float(T),
                      t=t, dep=dep, align=align, t_res=t_res, t_wkb=t_wkb, t_eval=float(t[j]),
                      x_eval=np.sqrt(beta) * a * t[j] / eps, fs=fs, closure=cl,
                      dep_at={tt: float(np.interp(tt, t, dep)) for tt in T_DEP},
                      align_at={tt: float(np.interp(tt, t, align)) for tt in T_DEP}))
 
-runs.sort(key=lambda r: (r["frozen"], r["h"], r["K"], r["ell"]))
+runs.sort(key=lambda r: (r["frozen"], r["h"], r["K"], r["ell"], r["R"], r["T"]))
 fmt = lambda x, w=6, p=3: ("-" * w) if x is None else f"{x:{w}.{p}f}"
 
 lines = ["# Packet-on-parent report: renormalization-step data across (K, eps)", "",
          f"512^3, a=1, beta=0.05, R=1.2, alpha={alpha}. ODE = modulation ODE driven by the recorded parent "
          "gradient M(t) at the origin. eps = sqrt(a/h). Frozen = parent held by the static force.", "",
          "## Departure |meas - ODE| / ODE and alignment", "",
-         "| parent | h | eps | K | ell | K ell | " + " | ".join(f"dep t={tt}" for tt in T_DEP) + " | "
+         "| parent | h | eps | K | ell | R | T | " + " | ".join(f"dep t={tt}" for tt in T_DEP) + " | "
          + " | ".join(f"align t={tt}" for tt in T_DEP) + " | t_res | t_wkb |",
-         "|" + "---|" * (6 + 2 * len(T_DEP) + 2)]
+         "|" + "---|" * (7 + 2 * len(T_DEP) + 2)]
 for r in runs:
     lines.append(f"| {'frozen' if r['frozen'] else 'evolving'} | {r['h']:g} | {r['eps']:.3f} | {r['K']} | {r['ell']:g} | "
-                 f"{r['K'] * r['ell']:.1f} | " + " | ".join(fmt(r['dep_at'][tt]) for tt in T_DEP) + " | "
+                 f"{r['R']:g} | {r['T']:g} | " + " | ".join(fmt(r['dep_at'][tt]) for tt in T_DEP) + " | "
                  + " | ".join(fmt(r['align_at'][tt], 6, 3) for tt in T_DEP)
                  + f" | {fmt(r['t_res'], 5, 2)} | {fmt(r['t_wkb'], 5, 2)} |")
-lines += ["", "t_res: parent strip >= 2 dx (from the log). t_wkb: first time K|m| L_par < 5, "
+lines += ["", "t_res: parent strip >= 2 dx (from the log) and packet wavenumber K|m| < kcut/1.5. t_wkb: first time K|m| L_par < 5, "
           "L_par = sqrt(|M|/|grad^3 u(0)|); the plane-wave pressure closure fails from about there.", "",
           "## Frame transfer (paper's (4.10)/(4.11)) at t_eval", "",
           "| parent | h | K | ell | t_eval | x(t_eval) | a2/a ODE | a2/a meas | beta2 ODE | beta2 meas | "
@@ -136,9 +143,10 @@ try:
     lw = {16: 1.2, 32: 2.2}
     fig, ax = plt.subplots(1, 3, figsize=(16, 4.4))
     for r in runs:
-        lab = f"h={r['h']:g} (eps={r['eps']:.2f}), K={r['K']}" + (f", ell={r['ell']:g}" if r["ell"] != 0.6 else "")
+        lab = (f"h={r['h']:g} (eps={r['eps']:.2f}), K={r['K']}" + (f", ell={r['ell']:g}" if r["ell"] != 0.6 else "")
+               + (f", R={r['R']:g}" if r["R"] != 1.2 else ""))
         k = 1 if r["frozen"] else 0
-        tmax = r["t_res"] if r["t_res"] is not None else r["T"]
+        tmax = r["t_res"]
         sel = r["t"] <= tmax
         ax[k].plot(r["t"][sel], r["dep"][sel], color=hue.get(r["h"], "#555"), lw=lw.get(r["K"], 1.6),
                    ls="-" if r["ell"] == 0.6 else ":", label=lab)

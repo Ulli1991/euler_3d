@@ -36,6 +36,7 @@ Usage:  python packet_experiment.py [N] [h] [K] [ell] [T] [P] [frozen]
 Outputs: packet_results_N{N}_h{h}_K{K}_ell{ell}[_frozen].npz, packet_experiment_N{N}_h{h}_K{K}_ell{ell}[_frozen].png,
          and a table on stdout.
 """
+import os
 import sys
 import time
 import numpy as np
@@ -55,7 +56,8 @@ ell = float(sys.argv[4]) if len(sys.argv) > 4 else 0.6
 T = float(sys.argv[5]) if len(sys.argv) > 5 else 1.2
 P = int(sys.argv[6]) if len(sys.argv) > 6 else 1
 FROZEN = len(sys.argv) > 7 and sys.argv[7].lower() in ("frozen", "1", "true")
-a, beta, R = 1.0, 0.05, 1.2
+a, beta = 1.0, 0.05
+R = float(os.environ.get("PKT_R", 1.2))       # parent size; the shear is uniform to O((r/R)^4) inside it
 alphas = (0.05, 0.10)
 L = 2 * np.pi
 
@@ -167,7 +169,7 @@ def main():
     if jax.process_index() != 0:                       # rank 0 prints; everyone computes
         import builtins
         globals()["print"] = lambda *a, **k: None
-    print(f"N={N} h={h} K={K} ell={ell} T={T} P={P} mesh={g.mesh_shape}  kcut={g.kcut:.1f}  K*ell={K * ell:.1f}  "
+    print(f"N={N} h={h} K={K} ell={ell} T={T} P={P} R={R} mesh={g.mesh_shape}  kcut={g.kcut:.1f}  K*ell={K * ell:.1f}  "
           f"eps=sqrt(a/h)={np.sqrt(a / h):.3f}  tau(T)={a * T / np.sqrt(a / h):.2f}  x(T)={np.sqrt(beta) * a * T / np.sqrt(a / h):.2f}"
           + ("  parent FROZEN by steady_force" if FROZEN else ""))
 
@@ -270,7 +272,7 @@ def main():
 
     if jax.process_index() != 0:
         return
-    tag = f"_N{N}_h{h:g}_K{K}_ell{ell:g}" + ("_frozen" if FROZEN else "")
+    tag = f"_N{N}_h{h:g}_K{K}_ell{ell:g}" + (f"_R{R:g}" if R != 1.2 else "") + ("_frozen" if FROZEN else "")
     np.savez(f"packet_results{tag}.npz", t=t0, M=M_t, alphas=np.array(alphas),
              G=np.stack([results[al][1] for al in alphas]), m_rec=m_rec, v_rec=v_rec, m_frz=m_frz, v_frz=v_frz,
              M0=M0, params=np.array([N, h, K, ell, T, a, beta, R]),
