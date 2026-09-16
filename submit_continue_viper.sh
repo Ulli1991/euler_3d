@@ -26,7 +26,7 @@ export XLA_PYTHON_CLIENT_MEM_FRACTION=0.90
 export XLA_PYTHON_CLIENT_PREALLOCATE=false
 export EULER_XLA_CACHE_DIR=${SCRATCH:-$HOME}/.jax_cache_euler
 export XLA_FLAGS="--xla_gpu_shard_autotuning=false"        # multi-process compile-deadlock guard
-export CONT_T=${CONT_T:-0.2,0.35,0.5,0.65,0.8}
+export CONT_T=${CONT_T:-0.2,0.3,0.4,0.5,0.6}
 export OPT_KMAX=${CONT_KMAX:-10.67}
 export OPT_LEVELS=10
 export OPT_TAIL=${CONT_TAIL:-5e-3}
