@@ -80,17 +80,17 @@ def main():
     diag = make_diagnostics(g, mesh)
 
     def load_field(path):
+        # Every rank loads the identical GLOBAL array; device_put shards it. (Passing per-rank
+        # local blocks to device_put(NamedSharding) fails the "same on each process" check.)
         u = np.load(path)
         assert u.shape == (3, *g.shape), f"{path} has shape {u.shape}, expected {(3, *g.shape)} (wrong N?)"
-        xs, ys = local_slices(g, mesh)
-        u = u[:, xs, ys]
         return jax.device_put(np.asarray(u), NamedSharding(mesh, phys_spec(g))) if g.P > 1 else jnp.asarray(u, REAL)
 
     # seed and the one constraint manifold for the whole branch (as optimize_growth.main)
     if os.environ.get("OPT_SEED"):
         u0 = load_field(os.environ["OPT_SEED"])
     else:
-        X, Y, Z = grid_points(g, mesh)
+        X, Y, Z = grid_points(g, None)          # GLOBAL coords, identical on every rank (device_put shards)
         u0 = np.stack([np.sin(X) * np.cos(Y) * np.cos(Z), -np.cos(X) * np.sin(Y) * np.cos(Z), np.zeros_like(X)])
         rng = np.random.default_rng(int(os.environ.get("OPT_RNG", "0")))
         for kx_, ky_, kz_ in rng.integers(1, 4, size=(6, 3)):
