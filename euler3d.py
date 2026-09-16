@@ -282,11 +282,20 @@ def phys_spec(g):
     return PS(None, AX, AY, None) if g.P > 1 else PS()
 
 
+import inspect as _inspect
+# jax <= 0.5's shard_map replication checker raises a false positive on all_to_all under jvp
+# (enforce_odd inside a differentiated sharded scan); check_rep=False skips that static check.
+# Numerics are unaffected and independently verified by test_sharded (sharded == single device
+# to roundoff). Guarded so it is a no-op on jaxlibs whose shard_map lacks the argument.
+_SHMAP_CHECK_REP = "check_rep" in _inspect.signature(shard_map).parameters
+
+
 def spmd(fn, g, mesh, in_specs, out_specs):
     """jit(fn) for one device, jit(shard_map(fn)) for P > 1. fn must call g.local() itself."""
     if g.P == 1:
         return jax.jit(fn)
-    return jax.jit(shard_map(fn, mesh=mesh, in_specs=in_specs, out_specs=out_specs))
+    kw = {"check_rep": False} if _SHMAP_CHECK_REP else {}
+    return jax.jit(shard_map(fn, mesh=mesh, in_specs=in_specs, out_specs=out_specs, **kw))
 
 
 def psum(x, g):
