@@ -16,7 +16,7 @@ Usage:  python continue_growth.py [N] [iters_per_T] [P]
         env: CONT_T="0.2,0.4,0.6,0.8" (required)   CONT_RESUME=1 (skip T with saved optimum)
              OPT_OBJ / OPT_ODD / OPT_CFL / OPT_INNER / OPT_ELL / OPT_KMAX / OPT_SEED / OPT_RNG
              as in optimize_growth.py
-Outputs: opt_u0_N{N}_T{T:.2f}.npy per window, continuation.npz, continuation.png, table on stdout.
+Outputs: opt_u0_N{N}_kmax{kmax:g}_T{T:.2f}.npy per window, continuation.npz, continuation.png, table on stdout.
 """
 import os
 import sys
@@ -31,8 +31,8 @@ from euler3d import (setup, spmd, fft, project, init_distributed, local_slices, 
 from optimize_growth import AdaptiveObjective, optimize
 
 
-def tag(N, T):
-    return f"opt_u0_N{N}_T{T:.2f}.npy"
+def tag(N, kmax, T):
+    return f"opt_u0_N{N}_kmax{kmax:g}_T{T:.2f}.npy"
 
 
 def trajectory(g, mesh, diag, u_hat, nsteps, dt, n_inner, odd):
@@ -70,6 +70,7 @@ def main():
     odd = os.environ.get("OPT_ODD", "0") == "1"
     cfl = float(os.environ.get("OPT_CFL", "0.25"))
     n_inner = int(os.environ.get("OPT_INNER", "10"))
+    levels = int(os.environ.get("OPT_LEVELS", "8"))    # step-count variants up to n_inner * 2^(levels-1)
 
     init_distributed()
     g, mesh = setup(N, P=P)
@@ -113,26 +114,26 @@ def main():
     branch = []
     trajs = {}
     for T in Ts:
-        if resume and os.path.exists(tag(N, T)):
-            u0 = load_field(tag(N, T))
-            log(f"\n== T={T}: resumed from {tag(N, T)}")
-            J = AdaptiveObjective(g, mesh, T, K0, Z0, objective, odd, n_inner, kmax, umax_fn, cfl=cfl)
+        if resume and os.path.exists(tag(N, kmax, T)):
+            u0 = load_field(tag(N, kmax, T))
+            log(f"\n== T={T}: resumed from {tag(N, kmax, T)}")
+            J = AdaptiveObjective(g, mesh, T, K0, Z0, objective, odd, n_inner, kmax, umax_fn, cfl=cfl, levels=levels)
             j = float(J.value(u0)[0])
             hist = [dict(it=0, J=j, gnorm=np.nan, step=np.nan, cfl=np.nan, nsteps=J.choose(u0))]
             u_opt = u0
         else:
-            current = f"opt_u0_current_N{N}_T{T:.2f}.npy"
+            current = f"opt_u0_current_N{N}_kmax{kmax:g}_T{T:.2f}.npy"
             if resume and os.path.exists(current):       # a crashed attempt left mid-window progress
                 u0 = load_field(current)
                 log(f"\n== T={T}: warm-restarting from mid-window checkpoint {current}")
             else:
                 log(f"\n== T={T}: optimising from the T={branch[-1]['T'] if branch else 'seed'} optimum")
-            J = AdaptiveObjective(g, mesh, T, K0, Z0, objective, odd, n_inner, kmax, umax_fn, cfl=cfl)
+            J = AdaptiveObjective(g, mesh, T, K0, Z0, objective, odd, n_inner, kmax, umax_fn, cfl=cfl, levels=levels)
             t0 = time.time()
             u_opt, hist = optimize(J, J.pp, u0, iters, log=log, checkpoint=current)
             log(f"T={T}: {len(hist) - 1} accepted steps in {time.time() - t0:.0f}s")
             if main_proc:
-                np.save(tag(N, T), np.asarray(jax.device_get(u_opt)))
+                np.save(tag(N, kmax, T), np.asarray(jax.device_get(u_opt)))
         nsteps = J.choose(u_opt)
         traj, bkm = trajectory(g, mesh, diag, J.prep(u_opt), nsteps, T / nsteps, n_inner, odd)
         dZmax, Z_at, res_frac = growth_stats(traj, two_dx)
