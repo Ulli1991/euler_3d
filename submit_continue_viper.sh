@@ -1,6 +1,7 @@
 #!/bin/bash -l
 # Phase 3 continuation-in-T production run on viper.
-# rocm/7.0 venv: the rocm 7.2.4 HSA runtime segfaults on >=160-step checkpointed backwards.
+# rocm/6.3 venv (jax 0.5.0): the single clean adjoint stack -- no HSA segfault (7.2.4 bug)
+# and a working sharded shard_map transpose (broken on 7.0). Full test suite passes.
 #SBATCH -o slurm_logs/cont.out.%j
 #SBATCH -e slurm_logs/cont.err.%j
 #SBATCH -D ./
@@ -14,8 +15,8 @@
 #SBATCH --time=12:00:00
 
 module purge
-module load rocm/7.0
-source /viper/u2/uli/venv_jax_rocm7.0/bin/activate
+module load rocm/6.3
+source /viper/u2/uli/venv_jax_rocm6.3/bin/activate
 mkdir -p slurm_logs
 export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK}
 export JAX_PLATFORMS=rocm
