@@ -146,10 +146,12 @@ def make_objective(g, mesh, nsteps, dt, K0, Z0, objective="enstrophy", odd=False
         cK = u_hat                                   # gradient of K wrt u (spectral)
         cZ = gl.k2() * u_hat                         # gradient of Z wrt u
         ip = lambda a, b: psum(jnp.sum(jnp.real(jnp.conj(a) * b) * gl.hermitian_weight()), gl)
-        G = jnp.array([[ip(cK, cK), ip(cK, cZ)], [ip(cZ, cK), ip(cZ, cZ)]])
-        rhs_ = jnp.array([ip(cK, g_hat), ip(cZ, g_hat)])
-        lam = jnp.linalg.solve(G, rhs_)
-        g_hat = g_hat - lam[0] * cK - lam[1] * cZ
+        # analytic 2x2 solve (jnp.linalg.solve would pull in hipsolver, missing on some ROCm jaxlibs)
+        a11, a12, a22 = ip(cK, cK), ip(cK, cZ), ip(cZ, cZ)
+        b1, b2 = ip(cK, g_hat), ip(cZ, g_hat)
+        det = a11 * a22 - a12 * a12
+        lam1, lam2 = (a22 * b1 - a12 * b2) / det, (a11 * b2 - a12 * b1) / det
+        g_hat = g_hat - lam1 * cK - lam2 * cZ
         return ifft(g_hat, gl), ifft(u_hat, gl)
 
     J = spmd(fn, g, mesh, in_specs=(phys_spec(g),), out_specs=(PS(), PS()))
