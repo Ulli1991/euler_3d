@@ -108,6 +108,18 @@ in real Euler flow, at finite eps and K?
       of plausibility: higher-order envelope terms in tau (the K-scaling exponent decays
       smoothly with tau), packet self-interaction via its own pressure (alpha-linear, so only
       testable by the closure diagnostic, not amplitude scaling).
+      1024^3 check (2026-09-16, jobs 11722378 K=32 / 11722379 K=64, frozen h=8 T=1.6, 16 APUs,
+      2.5 h each): t <= 0.7 (tau <= 2) now agrees to 3 digits across THREE resolutions
+      (256/512/1024: K=32 0.007/0.049/0.148, K=64 0.001/0.007/0.041) -- the tau <~ 2 floor is
+      solid. But t >= 1.0 is still drifting at 1024^3 (K=32 t=1.0: 0.363/0.286/0.330;
+      t=1.3: -/0.503/0.343; K=64 t=1.3: 0.455 -> 0.299), NON-monotone in N and shrinking, so
+      the earlier "K-independent second correction at tau >~ 3" claim was resolution-
+      contaminated at 512^3 and is RETRACTED to: departures at tau >= 2.8 are unconverged at
+      every accessible N and trend downward. The regime tau >~ 2.5 on this protocol is
+      numerically inaccessible by brute force (2048^3 would buy ~0.2 in tau); settling it
+      needs a reformulation (packet in a co-moving rescaled frame) or acceptance of the tau
+      boundary. The tau <~ 2 physics (K-scaling exponent decaying with accumulated strain) is
+      the trustworthy part and already answers the Phase 2 question.
 
 Cost: apudev for shakedowns; 4–8 APU nodes, minutes-to-hours per run. `submit_packet_viper.sh`.
 
