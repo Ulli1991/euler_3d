@@ -21,9 +21,10 @@ export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK}
 export JAX_PLATFORMS=rocm
 export XLA_PYTHON_CLIENT_PREALLOCATE=false
 export EULER_XLA_CACHE_DIR=${SCRATCH:-$HOME}/.jax_cache_euler
-export CONT_T=${CONT_T:-0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8}
+export CONT_T=${CONT_T:-0.05,0.10,0.15,0.20,0.25,0.30,0.35,0.40}
 export OPT_KMAX=${CONT_KMAX:-10.67}   # pin the manifold across N: same spectral support as the N=64 branch
 export OPT_LEVELS=8
+export OPT_TAIL=${CONT_TAIL:-2e-3}   # resolution guard: reject candidates whose trajectory exceeds this high-k enstrophy fraction
 export CONT_RESUME=1
 
 N=${CONT_N:-128}
