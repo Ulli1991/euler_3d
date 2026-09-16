@@ -22,7 +22,7 @@ import re
 import sys
 import numpy as np
 
-pattern = sys.argv[1] if len(sys.argv) > 1 else "packet_results_N512_h*_K*_ell*.npz"
+pattern = sys.argv[1] if len(sys.argv) > 1 else "packet_results_N[25]*_h*_K*_ell*.npz"
 T_DEP = (0.3, 0.5, 0.7, 1.0, 1.3)
 P0, Q0, N0 = np.eye(3)
 
@@ -92,25 +92,28 @@ for f in sorted(glob.glob(pattern)):
     t_eval = min(T, t_res) if frozen else min(0.8, t_res)
     j = int(np.argmin(np.abs(t - t_eval)))
     fs = frame_step(dG[j], m[j], v[j], M[j])
-    runs.append(dict(file=f, h=float(h), K=K, ell=float(ell), R=R, eps=eps, frozen=frozen, T=float(T),
+    cfl = re.search(r"_cfl([\d.]+)", f)
+    runs.append(dict(file=f, N=N, h=float(h), K=K, ell=float(ell), R=R, cfl=float(cfl[1]) if cfl else 0.4,
+                     eps=eps, frozen=frozen, T=float(T),
                      t=t, dep=dep, align=align, t_res=t_res, t_wkb=t_wkb, t_eval=float(t[j]),
                      x_eval=np.sqrt(beta) * a * t[j] / eps, fs=fs, closure=cl,
                      dep_at={tt: float(np.interp(tt, t, dep)) for tt in T_DEP},
                      align_at={tt: float(np.interp(tt, t, align)) for tt in T_DEP}))
 
-runs.sort(key=lambda r: (r["frozen"], r["h"], r["K"], r["ell"], r["R"], r["T"]))
+runs.sort(key=lambda r: (r["frozen"], r["h"], r["K"], r["ell"], r["R"], r["N"], r["cfl"], r["T"]))
 fmt = lambda x, w=6, p=3: ("-" * w) if x is None else f"{x:{w}.{p}f}"
 
 lines = ["# Packet-on-parent report: renormalization-step data across (K, eps)", "",
          f"512^3, a=1, beta=0.05, R=1.2, alpha={alpha}. ODE = modulation ODE driven by the recorded parent "
          "gradient M(t) at the origin. eps = sqrt(a/h). Frozen = parent held by the static force.", "",
          "## Departure |meas - ODE| / ODE and alignment", "",
-         "| parent | h | eps | K | ell | R | T | " + " | ".join(f"dep t={tt}" for tt in T_DEP) + " | "
+         "| parent | N | cfl | h | eps | K | ell | R | T | " + " | ".join(f"dep t={tt}" for tt in T_DEP) + " | "
          + " | ".join(f"align t={tt}" for tt in T_DEP) + " | t_res | t_wkb |",
-         "|" + "---|" * (7 + 2 * len(T_DEP) + 2)]
+         "|" + "---|" * (9 + 2 * len(T_DEP) + 2)]
 for r in runs:
-    lines.append(f"| {'frozen' if r['frozen'] else 'evolving'} | {r['h']:g} | {r['eps']:.3f} | {r['K']} | {r['ell']:g} | "
-                 f"{r['R']:g} | {r['T']:g} | " + " | ".join(fmt(r['dep_at'][tt]) for tt in T_DEP) + " | "
+    lines.append(f"| {'frozen' if r['frozen'] else 'evolving'} | {r['N']} | {r['cfl']:g} | {r['h']:g} | {r['eps']:.3f} | "
+                 f"{r['K']} | {r['ell']:g} | {r['R']:g} | {r['T']:g} | "
+                 + " | ".join(fmt(r['dep_at'][tt]) for tt in T_DEP) + " | "
                  + " | ".join(fmt(r['align_at'][tt], 6, 3) for tt in T_DEP)
                  + f" | {fmt(r['t_res'], 5, 2)} | {fmt(r['t_wkb'], 5, 2)} |")
 lines += ["", "t_res: parent strip >= 2 dx (from the log) and packet wavenumber K|m| < kcut/1.5. t_wkb: first time K|m| L_par < 5, "
@@ -144,7 +147,8 @@ try:
     fig, ax = plt.subplots(1, 3, figsize=(16, 4.4))
     for r in runs:
         lab = (f"h={r['h']:g} (eps={r['eps']:.2f}), K={r['K']}" + (f", ell={r['ell']:g}" if r["ell"] != 0.6 else "")
-               + (f", R={r['R']:g}" if r["R"] != 1.2 else ""))
+               + (f", R={r['R']:g}" if r["R"] != 1.2 else "") + (f", N={r['N']}" if r["N"] != 512 else "")
+               + (f", cfl={r['cfl']:g}" if r["cfl"] != 0.4 else ""))
         k = 1 if r["frozen"] else 0
         tmax = r["t_res"]
         sel = r["t"] <= tmax

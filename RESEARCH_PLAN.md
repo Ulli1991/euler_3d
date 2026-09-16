@@ -92,10 +92,22 @@ in real Euler flow, at finite eps and K?
       the accumulated strain tau = a t/eps and is gone by tau ~ 3. Note the envelope compression
       is also a pure function of tau, ell_eff = ell exp(-tau) (lambda t = sqrt(ah) t = tau for
       a=1), so the packet's spectral width 1/ell_eff reaches ~30 at tau=2.8 and ~75 at tau=3.8:
-      resolution may be lost at large tau independently of K. Convergence checks submitted
-      (2026-09-15): N=256 K=16/32 h=8 frozen T=1.6 (jobs 11719998/11719999, apudev) vs the 512
-      runs, and 512 with the time step halved (PKT_CFL=0.2, job 11720000). Where 256 and 512
-      agree the floor is physical.
+      resolution may be lost at large tau independently of K. Convergence checks
+      (2026-09-15, jobs 11719998/11719999 N=256 K=16/32 h=8 frozen, 11720000 512 with
+      PKT_CFL=0.2; analyzed 2026-09-16, packet_report.md carries N and cfl columns):
+        * dt: cfl 0.2 vs 0.4 at 512^3 K=32 identical to 3 digits at every T_DEP time
+          (0.007/0.049/0.148/0.286/0.503). Time stepping is not the floor.
+        * N: 256 vs 512 agree to 3 digits at t = 0.3 and 0.5 (both K), diverge from
+          t ~ 0.7 (K=32: 0.130 vs 0.148) and strongly by t = 1.0 (0.363 vs 0.286).
+      VERDICT: the K-independent frozen-parent floor is PHYSICAL for tau <~ 2 (t <= 0.5-0.7
+      at h=8) -- a genuine second correction to the constant-shear step, not numerics. The
+      t >= 1.0 (tau >= 2.8) departures are NOT N-converged even at 512^3, consistent with
+      envelope compression (spectral width 1/ell_eff ~ 30 at tau=2.8) outrunning the grid;
+      the K|m| resolved-window criterion misses envelope width, so large-tau numbers need a
+      1024^3 check before they mean anything. Physical-floor candidates at tau <~ 2, in order
+      of plausibility: higher-order envelope terms in tau (the K-scaling exponent decays
+      smoothly with tau), packet self-interaction via its own pressure (alpha-linear, so only
+      testable by the closure diagnostic, not amplitude scaling).
 
 Cost: apudev for shakedowns; 4–8 APU nodes, minutes-to-hours per run. `submit_packet_viper.sh`.
 
