@@ -23,6 +23,7 @@ solves for (a, b) in  u_hat -> a (1 + b k^2) u_hat  so that K = K0, Z = Z0
 
 Usage:  python optimize_growth.py [N] [T] [iters] [P]
         env: OPT_OBJ=enstrophy|vortmax  OPT_ODD=0|1  OPT_SEED=file.npy  OPT_CFL=0.3  OPT_INNER=10
+             OPT_TAIL=3e-4 (reject candidates whose trajectory puts this enstrophy fraction above 0.75 kcut; 0 = off)
              OPT_ELL=0.577 (length scale sqrt(K0/Z0); default: the seed's)  OPT_KMAX=N/6 (support of u0)
 Outputs: opt_u0.npy (optimal initial field, physical, global), opt_history.npz, opt_trajectory.png
 """
@@ -98,7 +99,7 @@ def make_objective(g, mesh, nsteps, dt, K0, Z0, objective="enstrophy", odd=False
 
     kmax limits the spectral support of the initial field (|k| <= kmax); default N/6, i.e. half
     the dealiasing cutoff, so the search space is smooth by construction.
-    Returns (J, prep, pp); J returns (value, max CFL number along the trajectory) as aux.
+    Returns (J, Jtail, prep, pp); J's aux is the max CFL number, Jtail the max high-k enstrophy tail.
     """
     assert nsteps % n_inner == 0
     n_outer = nsteps // n_inner
@@ -135,6 +136,33 @@ def make_objective(g, mesh, nsteps, dt, K0, Z0, objective="enstrophy", odd=False
         w = ifft(curl_hat(u_hat, gl), gl)
         return psum(jnp.sum(jnp.sum(w ** 2, axis=0) ** p), gl) ** (1.0 / (2 * p)), cfl
 
+    def tail_fn(u0):
+        """Max high-k enstrophy fraction (above 0.75 kcut) along the trajectory: the resolution
+        proxy the optimiser guards on, calibrated to the analyticity-strip criterion. Forward-only
+        and NEVER differentiated -- kept out of fn so the objective AD path stays byte-identical
+        to the tested (value, cfl) contract (a collective in the differentiated shard_map body
+        breaks the transpose)."""
+        gl = g.local()
+        u_hat = prepare(u0, gl)
+        hik = gl.k2() > (0.75 * gl.kcut) ** 2
+
+        def frac(u):
+            w2 = jnp.sum(jnp.abs(curl_hat(u, gl)) ** 2, axis=0) * gl.hermitian_weight()
+            return psum(jnp.sum(jnp.where(hik, w2, 0.0)), gl) / psum(jnp.sum(w2), gl)
+
+        def step(u, _):
+            f0, _, _ = rhs_with_max(u, gl)
+            u = step_ck(u, dt, gl, f0)
+            return (enforce_odd(u) if odd else u), None
+
+        def chunk(carry, _):
+            u, tail = carry
+            u, _ = lax.scan(step, u, None, length=n_inner)
+            return (u, jnp.maximum(tail, frac(u))), None
+
+        (u_hat, tail), _ = lax.scan(chunk, (u_hat, frac(u_hat)), None, length=n_outer)
+        return tail
+
     ell2 = K0 / Z0
 
     def precondition_and_project(u0, grad):
@@ -155,10 +183,11 @@ def make_objective(g, mesh, nsteps, dt, K0, Z0, objective="enstrophy", odd=False
         return ifft(g_hat, gl), ifft(u_hat, gl)
 
     J = spmd(fn, g, mesh, in_specs=(phys_spec(g),), out_specs=(PS(), PS()))
+    Jtail = spmd(tail_fn, g, mesh, in_specs=(phys_spec(g),), out_specs=PS())
     prep = spmd(lambda u0: prepare(u0, g.local()), g, mesh, in_specs=(phys_spec(g),), out_specs=state_spec(g))
     pp = spmd(precondition_and_project, g, mesh, in_specs=(phys_spec(g), phys_spec(g)),
               out_specs=(phys_spec(g), phys_spec(g)))
-    return J, prep, pp
+    return J, Jtail, prep, pp
 
 
 # ---------------------------------------------------------------- optimiser (ascent on the constraint manifold)
@@ -182,13 +211,13 @@ class AdaptiveObjective:
     def _get(self, nsteps):
         if nsteps not in self.cache:
             K0, Z0, objective, odd, n_inner, p, kmax = self.args
-            J, prep, pp = make_objective(self.g, self.mesh, nsteps, self.T / nsteps, K0, Z0, objective, odd,
-                                         n_inner, p, kmax)
-            self.cache[nsteps] = (jax.jit(jax.value_and_grad(J, has_aux=True)), J, prep, pp)
+            J, Jtail, prep, pp = make_objective(self.g, self.mesh, nsteps, self.T / nsteps, K0, Z0, objective, odd,
+                                                n_inner, p, kmax)
+            self.cache[nsteps] = (jax.jit(jax.value_and_grad(J, has_aux=True)), J, prep, pp, jax.jit(Jtail))
         return self.cache[nsteps]
 
     def choose(self, u):
-        _, _, prep, _ = self._get(self.variants[0])
+        prep = self._get(self.variants[0])[2]
         umax = float(self.umax_fn(prep(u)))
         need = umax * self.T / (self.cfl * self.g.dx)                      # steps for cfl on the initial field
         for n in self.variants:
@@ -206,6 +235,10 @@ class AdaptiveObjective:
         n = self.choose(u)
         return self._get(n)[1](u)
 
+    def tail(self, u):
+        """Max high-k enstrophy fraction along the trajectory (forward-only resolution proxy)."""
+        return float(self._get(self.choose(u))[4](u))
+
     def prep(self, u):
         return self._get(self.variants[0])[2](u)
 
@@ -213,22 +246,25 @@ class AdaptiveObjective:
         return self._get(self.variants[0])[3](u, gr)
 
 
-def optimize(J, pp, u0, iters, step0=0.1, grow=1.3, shrink=0.5, tol=1e-6, cfl_max=0.8, log=print,
-             checkpoint="opt_u0_current.npy"):
+def optimize(J, pp, u0, iters, step0=0.1, grow=1.3, shrink=0.5, tol=1e-6, cfl_max=0.8, tail_max=None,
+             log=print, checkpoint="opt_u0_current.npy"):
     """Projected gradient ascent with adaptive step and backtracking.
 
     J: an AdaptiveObjective (value_and_grad picks the step count per candidate). u is kept as the
     constrained physical field. Steps are relative: u + step * |u| * d with |d| = 1.
     """
     grad = J.value_and_grad
+    tail_of = J.tail if tail_max is not None else (lambda _u: 0.0)   # forward-only guard, off when unused
     nrm = lambda a: float(jnp.sqrt(jnp.sum(a ** 2)))
     (j, cfl), gr = grad(u0)
     d, u = pp(u0, gr)
-    j, cfl = float(j), float(cfl)
+    j, cfl, tail = float(j), float(cfl), float(tail_of(u0))
     assert cfl < cfl_max, f"seed trajectory violates the CFL guard ({cfl:.2f} >= {cfl_max}); lower OPT_CFL"
+    assert tail_max is None or tail < tail_max, \
+        f"seed trajectory violates the resolution guard (tail {tail:.1e} >= {tail_max:.1e}); raise N or shorten T"
     step = step0
-    hist = [dict(it=0, J=j, gnorm=nrm(d), step=step, cfl=cfl, nsteps=J.last[0])]
-    log(f"it {0:4d}  J={j:.8e}  |grad_t|={hist[0]['gnorm']:.3e}  cfl={cfl:.2f}  nsteps={J.last[0]}")
+    hist = [dict(it=0, J=j, gnorm=nrm(d), step=step, cfl=cfl, tail=tail, nsteps=J.last[0])]
+    log(f"it {0:4d}  J={j:.8e}  |grad_t|={hist[0]['gnorm']:.3e}  cfl={cfl:.2f}  tail={tail:.1e}  nsteps={J.last[0]}")
     for it in range(1, iters + 1):
         gn = nrm(d)
         if gn < tol * abs(j):
@@ -239,16 +275,17 @@ def optimize(J, pp, u0, iters, step0=0.1, grow=1.3, shrink=0.5, tol=1e-6, cfl_ma
             u_try = u + step * un * dn
             (j_try, cfl_try), gr_try = grad(u_try)
             j_try, cfl_try = float(j_try), float(cfl_try)
-            if j_try > j and cfl_try < cfl_max:               # reject unstable trajectories outright
-                d, u = pp(u_try, gr_try)
-                j, cfl = j_try, cfl_try
+            tail_try = float(tail_of(u_try)) if (j_try > j and cfl_try < cfl_max) else 0.0
+            if j_try > j and cfl_try < cfl_max and (tail_max is None or tail_try < tail_max):
+                d, u = pp(u_try, gr_try)                       # reject unstable or under-resolved outright
+                j, cfl, tail = j_try, cfl_try, tail_try
                 step *= grow
                 break
             step *= shrink
             if step < 1e-10:
                 log("step underflow"); return u, hist
-        hist.append(dict(it=it, J=j, gnorm=gn, step=step, cfl=cfl, nsteps=J.last[0]))
-        log(f"it {it:4d}  J={j:.8e}  |grad_t|={gn:.3e}  step={step:.2e}  cfl={cfl:.2f}  nsteps={J.last[0]}")
+        hist.append(dict(it=it, J=j, gnorm=gn, step=step, cfl=cfl, tail=tail, nsteps=J.last[0]))
+        log(f"it {it:4d}  J={j:.8e}  |grad_t|={gn:.3e}  step={step:.2e}  cfl={cfl:.2f}  tail={tail:.1e}  nsteps={J.last[0]}")
         if checkpoint and jax.process_index() == 0:            # resumable: OPT_SEED=opt_u0_current.npy
             np.save(checkpoint, np.asarray(jax.device_get(u)))
     return u, hist
@@ -264,6 +301,7 @@ def main():
     objective = os.environ.get("OPT_OBJ", "enstrophy")
     odd = os.environ.get("OPT_ODD", "0") == "1"
     cfl = float(os.environ.get("OPT_CFL", "0.25"))
+    tail_max = float(os.environ.get("OPT_TAIL", "0")) or None   # resolution guard; 0 disables
     n_inner = int(os.environ.get("OPT_INNER", "10"))
     init_distributed()
     g, mesh = setup(N, P=P)
@@ -309,7 +347,7 @@ def main():
         f"forward {time.time() - t0:.1f}s")
 
     t0 = time.time()
-    u_opt, hist = optimize(J, J.pp, u0, iters, log=log)
+    u_opt, hist = optimize(J, J.pp, u0, iters, tail_max=tail_max, log=log)
     log(f"optimisation: {len(hist) - 1} accepted steps in {time.time() - t0:.0f}s, J {j_seed:.6e} -> {hist[-1]['J']:.6e}")
     nsteps = J.choose(u_opt)
     dt = T / nsteps

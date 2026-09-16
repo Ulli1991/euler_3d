@@ -12,7 +12,7 @@ for ms in [(1, 1), (2, 2)]:
     u0 = u0 + 0.3 * rng.standard_normal(u0.shape) * np.exp(-((X-3)**2+(Y-3)**2+(Z-3)**2))   # break the symmetry a bit
     u0 = jnp.asarray(u0) if g.P == 1 else jax.device_put(u0, NamedSharding(mesh, phys_spec(g)))
     Z0, K0 = 0.5 * g.volume, 0.5 * g.volume * 0.25          # ell = 0.5 (not TG's 0.577: forces b != 0)
-    J, prep, pp = make_objective(g, mesh, nsteps=20, dt=0.01, K0=K0, Z0=Z0, n_inner=5)
+    J, Jtail, prep, pp = make_objective(g, mesh, nsteps=20, dt=0.01, K0=K0, Z0=Z0, n_inner=5)
     d = make_diagnostics(g, mesh)(prep(u0))
     K, Zc = float(d["energy"]), float(d["enstrophy"])
     ok_c = abs(K / K0 - 1) < 1e-10 and abs(Zc / Z0 - 1) < 1e-10

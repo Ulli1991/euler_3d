@@ -69,6 +69,7 @@ def main():
     objective = os.environ.get("OPT_OBJ", "enstrophy")
     odd = os.environ.get("OPT_ODD", "0") == "1"
     cfl = float(os.environ.get("OPT_CFL", "0.25"))
+    tail_max = float(os.environ.get("OPT_TAIL", "0")) or None   # resolution guard; 0 disables
     n_inner = int(os.environ.get("OPT_INNER", "10"))
     levels = int(os.environ.get("OPT_LEVELS", "8"))    # step-count variants up to n_inner * 2^(levels-1)
 
@@ -107,10 +108,25 @@ def main():
     kmax = float(os.environ.get("OPT_KMAX", (2 * np.pi / g.L) * N / 6.0))
     umax_fn = lambda u_hat: diag(u_hat)["umax"]
     two_dx = 2 * g.dx
-    log(f"continuation: N={N} mesh={g.mesh_shape} objective={objective} odd={odd} iters/T={iters}\n"
+    log(f"continuation: N={N} mesh={g.mesh_shape} objective={objective} odd={odd} iters/T={iters} "
+        f"tail_guard={tail_max}\n"
         f"manifold (fixed for the branch): Z0={Z0:.3f} K0={K0:.3f} ell={ell:.4f} kmax={kmax:.1f}\n"
         f"windows T = {Ts}")
 
+    def restore_feasible(u_warm, u_tame, J):
+        """Blend an infeasible warm start toward the branch's original seed until the window's
+        trajectory satisfies the resolution guard (bisection on forward evaluations only)."""
+        tail = J.tail(u_warm)
+        if tail_max is None or tail < tail_max:
+            return u_warm, 0.0
+        lo, hi = 0.0, 1.0                                   # theta: 0 = warm, 1 = tame seed
+        for _ in range(8):
+            mid = 0.5 * (lo + hi)
+            t_mid = J.tail((1 - mid) * u_warm + mid * u_tame)
+            lo, hi = (mid, hi) if t_mid >= 0.9 * tail_max else (lo, mid)
+        return (1 - hi) * u_warm + hi * u_tame, hi
+
+    u_seed0 = u0
     branch = []
     trajs = {}
     for T in Ts:
@@ -129,8 +145,11 @@ def main():
             else:
                 log(f"\n== T={T}: optimising from the T={branch[-1]['T'] if branch else 'seed'} optimum")
             J = AdaptiveObjective(g, mesh, T, K0, Z0, objective, odd, n_inner, kmax, umax_fn, cfl=cfl, levels=levels)
+            u0, theta = restore_feasible(u0, u_seed0, J)
+            if theta > 0:
+                log(f"T={T}: warm start violated the resolution guard; blended {theta:.3f} toward the branch seed")
             t0 = time.time()
-            u_opt, hist = optimize(J, J.pp, u0, iters, log=log, checkpoint=current)
+            u_opt, hist = optimize(J, J.pp, u0, iters, tail_max=tail_max, log=log, checkpoint=current)
             log(f"T={T}: {len(hist) - 1} accepted steps in {time.time() - t0:.0f}s")
             if main_proc:
                 np.save(tag(N, kmax, T), np.asarray(jax.device_get(u_opt)))
