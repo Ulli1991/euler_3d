@@ -90,7 +90,7 @@ def main():
     if os.environ.get("OPT_SEED"):
         u0 = load_field(os.environ["OPT_SEED"])
     else:
-        X, Y, Z = grid_points(g, None)          # GLOBAL coords, identical on every rank (device_put shards)
+        X, Y, Z = grid_points(g, x_slice=slice(None), y_slice=slice(None))   # GLOBAL coords on every rank (device_put shards)
         u0 = np.stack([np.sin(X) * np.cos(Y) * np.cos(Z), -np.cos(X) * np.sin(Y) * np.cos(Z), np.zeros_like(X)])
         rng = np.random.default_rng(int(os.environ.get("OPT_RNG", "0")))
         for kx_, ky_, kz_ in rng.integers(1, 4, size=(6, 3)):
