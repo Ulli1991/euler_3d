@@ -28,7 +28,7 @@ from jax.sharding import NamedSharding
 
 from euler3d import (setup, spmd, fft, project, init_distributed, local_slices, grid_points,
                      make_diagnostics, make_advance, analyticity_strip, state_spec, phys_spec, REAL)
-from optimize_growth import AdaptiveObjective, optimize
+from optimize_growth import AdaptiveObjective, optimize, save_field
 
 
 def tag(N, kmax, T):
@@ -152,7 +152,7 @@ def main():
             u_opt, hist = optimize(J, J.pp, u0, iters, tail_max=tail_max, log=log, checkpoint=current)
             log(f"T={T}: {len(hist) - 1} accepted steps in {time.time() - t0:.0f}s")
             if main_proc:
-                np.save(tag(N, kmax, T), np.asarray(jax.device_get(u_opt)))
+                save_field(tag(N, kmax, T), u_opt)
         nsteps = J.choose(u_opt)
         traj, bkm = trajectory(g, mesh, diag, J.prep(u_opt), nsteps, T / nsteps, n_inner, odd)
         dZmax, Z_at, res_frac = growth_stats(traj, two_dx)

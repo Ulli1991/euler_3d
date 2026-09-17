@@ -246,6 +246,19 @@ class AdaptiveObjective:
         return self._get(self.variants[0])[3](u, gr)
 
 
+def save_field(path, u):
+    """np.save a (possibly multi-process sharded) field. jax.device_get on an
+    array spanning non-addressable devices raises; gather it across processes
+    first, and let only rank 0 write (all ranks writing the same file races)."""
+    if jax.process_count() > 1:
+        from jax.experimental import multihost_utils
+        host = np.asarray(multihost_utils.process_allgather(u, tiled=True))
+    else:
+        host = np.asarray(jax.device_get(u))
+    if jax.process_index() == 0:
+        np.save(path, host)
+
+
 def optimize(J, pp, u0, iters, step0=0.1, grow=1.3, shrink=0.5, tol=1e-6, cfl_max=0.8, tail_max=None,
              log=print, checkpoint="opt_u0_current.npy"):
     """Projected gradient ascent with adaptive step and backtracking.
@@ -287,7 +300,7 @@ def optimize(J, pp, u0, iters, step0=0.1, grow=1.3, shrink=0.5, tol=1e-6, cfl_ma
         hist.append(dict(it=it, J=j, gnorm=gn, step=step, cfl=cfl, tail=tail, nsteps=J.last[0]))
         log(f"it {it:4d}  J={j:.8e}  |grad_t|={gn:.3e}  step={step:.2e}  cfl={cfl:.2f}  tail={tail:.1e}  nsteps={J.last[0]}")
         if checkpoint and jax.process_index() == 0:            # resumable: OPT_SEED=opt_u0_current.npy
-            np.save(checkpoint, np.asarray(jax.device_get(u)))
+            save_field(checkpoint, u)
     return u, hist
 
 
@@ -373,7 +386,7 @@ def main():
         f"resolution {'ok' if traj[-1, 4] >= 2 * g.dx else 'LOST'} (delta/2dx = {traj[-1, 4] / (2 * g.dx):.2f})")
 
     if main_proc:
-        np.save("opt_u0.npy", np.asarray(jax.device_get(u_opt)))
+        save_field("opt_u0.npy", u_opt)
         np.savez("opt_history.npz", hist=np.array([(h["it"], h["J"], h["gnorm"], h["step"]) for h in hist]),
                  traj=traj, params=np.array([N, T, nsteps, dt, K0, Z0, ell]), objective=objective, odd=odd)
         try:
