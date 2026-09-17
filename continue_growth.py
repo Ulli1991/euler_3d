@@ -151,8 +151,7 @@ def main():
             t0 = time.time()
             u_opt, hist = optimize(J, J.pp, u0, iters, tail_max=tail_max, log=log, checkpoint=current)
             log(f"T={T}: {len(hist) - 1} accepted steps in {time.time() - t0:.0f}s")
-            if main_proc:
-                save_field(tag(N, kmax, T), u_opt)
+            save_field(tag(N, kmax, T), u_opt)     # all ranks: collective gather, rank 0 writes
         nsteps = J.choose(u_opt)
         traj, bkm = trajectory(g, mesh, diag, J.prep(u_opt), nsteps, T / nsteps, n_inner, odd)
         dZmax, Z_at, res_frac = growth_stats(traj, two_dx)

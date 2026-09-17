@@ -299,8 +299,8 @@ def optimize(J, pp, u0, iters, step0=0.1, grow=1.3, shrink=0.5, tol=1e-6, cfl_ma
                 log("step underflow"); return u, hist
         hist.append(dict(it=it, J=j, gnorm=gn, step=step, cfl=cfl, tail=tail, nsteps=J.last[0]))
         log(f"it {it:4d}  J={j:.8e}  |grad_t|={gn:.3e}  step={step:.2e}  cfl={cfl:.2f}  tail={tail:.1e}  nsteps={J.last[0]}")
-        if checkpoint and jax.process_index() == 0:            # resumable: OPT_SEED=opt_u0_current.npy
-            save_field(checkpoint, u)
+        if checkpoint:            # resumable: OPT_SEED=opt_u0_current.npy. ALL ranks must call:
+            save_field(checkpoint, u)   # the gather is a collective; rank 0 alone here deadlocked 8 ranks
     return u, hist
 
 
@@ -385,8 +385,8 @@ def main():
     log(f"final: Z(T)/Z0 = {traj[-1, 1] / Z0:.4f}, BKM integral = {bkm:.4f}, "
         f"resolution {'ok' if traj[-1, 4] >= 2 * g.dx else 'LOST'} (delta/2dx = {traj[-1, 4] / (2 * g.dx):.2f})")
 
+    save_field("opt_u0.npy", u_opt)              # all ranks: collective gather, rank 0 writes
     if main_proc:
-        save_field("opt_u0.npy", u_opt)
         np.savez("opt_history.npz", hist=np.array([(h["it"], h["J"], h["gnorm"], h["step"]) for h in hist]),
                  traj=traj, params=np.array([N, T, nsteps, dt, K0, Z0, ell]), objective=objective, odd=odd)
         try:
