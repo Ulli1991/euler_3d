@@ -375,16 +375,22 @@ def lamb_hat(u, w, g):
     return project(fft(jnp.cross(u, w, axis=0), g) * g.dealias(), g)
 
 
-def rhs(u_hat, g, f_hat=None):
-    """u_t = P[u x omega] (+ f). A force must already be projected and dealiased in the state
+def _add(out, u_hat, g, f_hat, nu):
+    """Add the force and the viscous term -nu k^2 u_hat (exact in spectral space: nothing to dealias)."""
+    if f_hat is not None:
+        out = out + f_hat
+    return out if nu == 0.0 else out - nu * g.k2() * u_hat
+
+
+def rhs(u_hat, g, f_hat=None, nu=0.0):
+    """u_t = P[u x omega] (+ f) (- nu k^2 u). A force must already be projected and dealiased in the state
     layout: build it with make_force (host field) or steady_force (freeze a given state)."""
     u = ifft(u_hat, g)
     w = ifft(curl_hat(u_hat, g), g)
-    out = lamb_hat(u, w, g)
-    return out if f_hat is None else out + f_hat
+    return _add(lamb_hat(u, w, g), u_hat, g, f_hat, nu)
 
 
-def rhs_with_max(u_hat, g, f_hat=None):
+def rhs_with_max(u_hat, g, f_hat=None, nu=0.0):
     """rhs plus global max|u|, max|omega| from the same physical-space fields."""
     u = ifft(u_hat, g)
     w = ifft(curl_hat(u_hat, g), g)
@@ -392,8 +398,7 @@ def rhs_with_max(u_hat, g, f_hat=None):
     # *before* the collective, since pmax has no differentiation rule
     umax = jnp.sqrt(pmax(jnp.max(jnp.sum(lax.stop_gradient(u) ** 2, axis=0)), g))
     wmax = jnp.sqrt(pmax(jnp.max(jnp.sum(lax.stop_gradient(w) ** 2, axis=0)), g))
-    out = lamb_hat(u, w, g)
-    return (out if f_hat is None else out + f_hat), umax, wmax
+    return _add(lamb_hat(u, w, g), u_hat, g, f_hat, nu), umax, wmax
 
 
 # ---------------------------------------------------------------- forcing
@@ -438,22 +443,22 @@ CK_B = np.array([1432997174477.0 / 9575080441755.0,
                   2277821191437.0 / 14882151754819.0])
 
 
-def step_ck(u_hat, dt, g, f0, f_hat=None):
-    """Low-storage RK4. f0 = rhs(u_hat, g, f_hat) already evaluated (first stage)."""
+def step_ck(u_hat, dt, g, f0, f_hat=None, nu=0.0):
+    """Low-storage RK4. f0 = rhs(u_hat, g, f_hat, nu) already evaluated (first stage)."""
     du = dt * f0
     u_hat = u_hat + CK_B[0] * du
     for i in range(1, 5):
-        du = CK_A[i] * du + dt * rhs(u_hat, g, f_hat)
+        du = CK_A[i] * du + dt * rhs(u_hat, g, f_hat, nu)
         u_hat = u_hat + CK_B[i] * du
     return u_hat
 
 
-def step_rk4(u_hat, dt, g, f0, f_hat=None):
+def step_rk4(u_hat, dt, g, f0, f_hat=None, nu=0.0):
     """Classical RK4, kept for cross-checks (needs ~2x the memory of step_ck)."""
     k1 = f0
-    k2 = rhs(u_hat + 0.5 * dt * k1, g, f_hat)
-    k3 = rhs(u_hat + 0.5 * dt * k2, g, f_hat)
-    k4 = rhs(u_hat + dt * k3, g, f_hat)
+    k2 = rhs(u_hat + 0.5 * dt * k1, g, f_hat, nu)
+    k3 = rhs(u_hat + 0.5 * dt * k2, g, f_hat, nu)
+    k4 = rhs(u_hat + dt * k3, g, f_hat, nu)
     return u_hat + dt / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
 
 
@@ -467,12 +472,13 @@ def grad_at_origin_local(u_hat, g):
 
 
 def make_advance(g, nsteps, cfl=0.5, stepper="ck", mesh=None, dt_fixed=None, odd=False,
-                 record_origin=False, forced=False):
+                 record_origin=False, forced=False, nu=0.0):
     """Compile a function advancing `nsteps` steps entirely on device.
 
     dt = cfl * dx / max|u| (or dt_fixed), capped so t never exceeds T. For the
     2/3-dealiased spectral operator the RK4 stability bound is
-    cfl < 2.83 / (sqrt(3) * 2pi/3) ~ 0.78. The BKM integral of max|omega| is
+    cfl < 2.83 / (sqrt(3) * 2pi/3) ~ 0.78. With viscosity nu > 0 the step is also
+    capped at 2.5 / (nu k^2_max), inside RK4's real-axis bound 2.78. The BKM integral of max|omega| is
     accumulated with the trapezoidal rule. With record_origin the velocity
     gradient at the origin is stored at the start of every step. With forced
     a static spectral force (make_force / steady_force, sharded like the state)
@@ -482,19 +488,24 @@ def make_advance(g, nsteps, cfl=0.5, stepper="ck", mesh=None, dt_fixed=None, odd
     (+ (times, grads) if record_origin).
     """
     step = STEPPERS[stepper]
+    nu = float(nu)
+    k2max = sum((2 * np.pi / g.L * n / 3.0) ** 2 for n in g.shape)    # largest |k|^2 the 2/3 rule keeps
+    dt_visc = 2.5 / (nu * k2max) if nu > 0 else np.inf
 
     def run_loop(u_hat, f_hat, t, T, bkm, wmax_prev, dt_prev, rec_t, rec_g):
         def body(i, carry):
             u_hat, t, T, bkm, wmax_prev, dt_prev, rec_t, rec_g = carry
             gl = g.local()
-            f0, umax, wmax = rhs_with_max(u_hat, gl, f_hat)
+            f0, umax, wmax = rhs_with_max(u_hat, gl, f_hat, nu)
             bkm = bkm + 0.5 * dt_prev * (wmax_prev + wmax)
             if record_origin:
                 rec_t = rec_t.at[i].set(t)
                 rec_g = rec_g.at[i].set(grad_at_origin_local(u_hat, gl))
             dt = cfl * gl.dx / umax if dt_fixed is None else jnp.asarray(dt_fixed, REAL)
+            if nu > 0 and dt_fixed is None:
+                dt = jnp.minimum(dt, dt_visc)
             dt = jnp.maximum(jnp.minimum(dt, T - t), 0.0)
-            u_new = step(u_hat, dt, gl, f0, f_hat)
+            u_new = step(u_hat, dt, gl, f0, f_hat, nu)
             if odd:
                 u_new = enforce_odd(u_new)
             return (u_new, t + dt, T, bkm, wmax, dt, rec_t, rec_g)
@@ -690,14 +701,14 @@ def setup(shape, L=2 * np.pi, P=1, decomposition=None, mesh_shape=None):
 
 
 def run(shape, T, ic=taylor_green, cfl=0.5, log_every=20, L=2 * np.pi, stepper="ck",
-        P=1, odd=False, save=None, verbose=True, **mesh_kw):
+        P=1, odd=False, save=None, verbose=True, nu=0.0, **mesh_kw):
     g, mesh = setup(shape, L, P, **mesh_kw)
     u_hat = ic(g, mesh)
     main = jax.process_index() == 0
     verbose = verbose and main
     if verbose:
         print(f"grid {g.shape} mesh {g.mesh_shape} local physical {g.phys_shape} local spectral {g.hat_shape}")
-    advance = make_advance(g, log_every, cfl, stepper, mesh, odd=odd)
+    advance = make_advance(g, log_every, cfl, stepper, mesh, odd=odd, nu=nu)
     diagnostics = make_diagnostics(g, mesh)
     t, bkm, wmax_prev, dt_prev = 0.0, 0.0, 0.0, 0.0
     hist = []
