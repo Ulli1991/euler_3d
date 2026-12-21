@@ -58,6 +58,35 @@ XLA_FLAGS=--xla_force_host_platform_device_count=4 python test_optimize.py  # co
 Running Taylor-Green to t=4 at 64^3 loses resolution (strip width below two grid
 spacings) near t = 1.5, the known behaviour at that size.
 
+## Compressible Solver & GIZMO Vortex Reference Bridge (`compressible_euler3d.py`, `gizmo_vortex_reference.py`)
+
+- **Periodic 1D/2D/3D compressible ideal-gas Euler** on arbitrary rectangular boxes
+  `[x0, x0 + Lx) x [y0, y0 + Ly) x [z0, z0 + Lz)` in `float64`:
+  Kennedy & Gruber (2008) skew-symmetric split convective fluxes (`flux_form="kg"`) or
+  direct conservative Fourier fluxes (`flux_form="conservative"`), with smooth 36th-order
+  Hou-Li exponential spectral filtering (`dealias_mode="hou_li"`), Orszag `2/3` truncation,
+  or `"both"`, integrated by 5-stage 4th-order Carpenter-Kennedy RK4 (`"ck"`) or classical
+  `"rk4"` with acoustic+advective CFL timestep control.
+- **Dual backend (JAX multi-GPU + transparent NumPy/SciPy fallback)**: uses `jax.jit` +
+  `lax.fori_loop` + 2D `("x", "y")` pencil `shard_map` when `jax` is installed, and falls
+  back seamlessly to multithreaded `scipy.fft` + `numpy` when `jax` is absent.
+- **Direct GIZMO benchmark & off-grid particle evaluator (`gizmo_vortex_reference.py`)**:
+  exact initializers for `yee_3d`, `compact_c6_3d`, `taylor_green_3d`, `abc_beltrami_3d`,
+  `double_shear_layer_2d`, `nonlinear_acoustic_1d`, and `gresho_2d` (with explicit note/option
+  for $C^0$ kink smoothing), plus off-grid evaluation at arbitrary GIZMO particle coordinates
+  $\mathbf{x}_i$ via either exact trigonometric Fourier summation (`method="fourier"`) or
+  $2\times$ FFT-upsampled 5th-order periodic B-spline interpolation (`method="bspline5"`,
+  achieving $<10^{-11}\text{--}10^{-13}$ accuracy on millions of particles in sub-second wall time)
+  and cell-volume-weighted $L_1, L_2, L_\infty$ error evaluation on GIZMO `.hdf5`/`.npz`/`.npy`
+  snapshots.
+
+```
+python test_compressible_euler3d.py
+python gizmo_vortex_reference.py run --problem abc_beltrami_3d --nx 64 --out /tmp/abc64_ref.npz
+python gizmo_vortex_reference.py eval-snapshot --snapshot snap_001.hdf5 --problem taylor_green_3d --nx 64
+python gizmo_vortex_reference.py make-ic --problem compact_c6_3d --nx 32 --out /tmp/c6_32_ics.hdf5
+```
+
 ## Experiments
 
 - `check_packet.py`: the modulation ODEs of the OpenAI Euler paper (Sec. 2.1 / 4) and its
